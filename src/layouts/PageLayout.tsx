@@ -1,5 +1,6 @@
 import { Header, ScrollArea } from "@/components";
 import Promote from "@/components/Promote";
+import { RosettaNotice } from "@/components/RosettaNotice";
 
 export const PageLayout = ({
   children,
@@ -31,6 +32,7 @@ export const PageLayout = ({
 
       <ScrollArea className="h-[calc(100vh-5rem)] pr-6">
         <div className="flex flex-col gap-6 pb-12 pt-4 px-1">
+          <RosettaNotice />
           <Promote />
           {children}
         </div>

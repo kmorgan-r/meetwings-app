@@ -31,13 +31,24 @@ Meetwings is a lightweight desktop application built to be your invisible AI com
 
 ### 🚀 **Get the Latest Release**
 
-[![Download for macOS](https://img.shields.io/badge/Download%20for-macOS-000000?style=for-the-badge&logo=apple&logoColor=white)](https://meetwings.com/download/macos) &nbsp; [![Download for Linux](https://img.shields.io/badge/Download%20for-Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://meetwings.com/download/linux) &nbsp; [![Download for Windows](https://img.shields.io/badge/Download%20for-Windows-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://meetwings.com/download/windows)
+[![Download for Mac with Apple Silicon](https://img.shields.io/badge/Download%20for-Mac%20%28Apple%20Silicon%29-000000?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/kmorgan-r/meetwings-app/releases/latest/download/Meetwings-macos-arm64.dmg) &nbsp; [![Download for Mac with Intel](https://img.shields.io/badge/Download%20for-Mac%20%28Intel%29-555555?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/kmorgan-r/meetwings-app/releases/latest/download/Meetwings-macos-x64.dmg)
 
-[![GitHub Release](https://img.shields.io/github/v/release/kmorgan-r/meetwings-app?style=for-the-badge&logo=github&label=Latest%20Version)](https://meetwings.com/releases) &nbsp; [![GitHub Downloads](https://img.shields.io/github/downloads/kmorgan-r/meetwings-app/total?style=for-the-badge&logo=github&label=Total%20Downloads)](https://meetwings.com/downloads)
+[![Download for Windows](https://img.shields.io/badge/Download%20for-Windows-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/kmorgan-r/meetwings-app/releases/latest/download/Meetwings-windows-x64-setup.exe) &nbsp; [![Download for Linux](https://img.shields.io/badge/Download%20for-Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/kmorgan-r/meetwings-app/releases/latest/download/Meetwings-linux-x64.deb)
 
-**Available formats:** `.dmg` (macOS) • `.exe` (Windows) • `.deb` (Linux) • `.rpm` (Linux) • `.AppImage` (Linux)
+[![GitHub Release](https://img.shields.io/github/v/release/kmorgan-r/meetwings-app?style=for-the-badge&logo=github&label=Latest%20Version)](https://github.com/kmorgan-r/meetwings-app/releases/latest) &nbsp; [![GitHub Downloads](https://img.shields.io/github/downloads/kmorgan-r/meetwings-app/total?style=for-the-badge&logo=github&label=Total%20Downloads)](https://github.com/kmorgan-r/meetwings-app/releases)
 
 </div>
+
+| Your computer | Download |
+| --- | --- |
+| Mac with Apple Silicon (M1 or later) | [`Meetwings-macos-arm64.dmg`](https://github.com/kmorgan-r/meetwings-app/releases/latest/download/Meetwings-macos-arm64.dmg) |
+| Mac with an Intel processor | [`Meetwings-macos-x64.dmg`](https://github.com/kmorgan-r/meetwings-app/releases/latest/download/Meetwings-macos-x64.dmg) |
+| Windows 10/11 | [`Meetwings-windows-x64-setup.exe`](https://github.com/kmorgan-r/meetwings-app/releases/latest/download/Meetwings-windows-x64-setup.exe) |
+| Linux | [`.deb`](https://github.com/kmorgan-r/meetwings-app/releases/latest/download/Meetwings-linux-x64.deb) • [`.rpm`](https://github.com/kmorgan-r/meetwings-app/releases/latest/download/Meetwings-linux-x64.rpm) • [`.AppImage`](https://github.com/kmorgan-r/meetwings-app/releases/latest/download/Meetwings-linux-x64.AppImage) |
+
+**Which Mac do I have?** Open the Apple menu > **About This Mac**. A **Chip** line such as "Apple M1" means Apple Silicon: use the arm64 download. A **Processor** line with "Intel" in it means an Intel Mac: use the x64 download.
+
+**Installed the Intel version on an Apple Silicon Mac?** It still runs, but macOS has to translate it with Rosetta, and updates keep it on the Intel version. Download the arm64 version and drag it into Applications to replace it. Meetwings shows a notice in the dashboard when it is running this way.
 
 ---
 
