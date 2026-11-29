@@ -14,6 +14,7 @@ import { useEffect, useCallback, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { fetchSTT } from '@/lib';
+import { speechClipChannel } from '@/lib/functions/speech-clip';
 // Deep-imported, not via the @/lib barrel: this predicate is built from the
 // same literals stt.function.ts returns, so it has to come from that module.
 import { isUsableTranscription } from '@/lib/functions/stt.function';
@@ -61,8 +62,9 @@ const MEETING_VAD_CONFIG = {
   max_recording_duration_secs: 180,
 };
 
-// Maximum queue size to prevent unbounded memory growth when STT is slower than audio capture
-// At ~50-200KB per segment, 50 segments = 2.5-10MB max memory usage (reasonable buffer)
+// Maximum queue size to prevent unbounded memory growth when STT is slower than audio capture.
+// Segments are 16 kHz 16-bit WAV, 32 KB per second of speech and at most ~1 MB
+// (the 30 s cap), so a full queue is bounded at ~50 MB.
 const MAX_QUEUE_SIZE = 50;
 
 /**
@@ -87,7 +89,7 @@ export function useMeetingAudio({
   audioBuffer,
 }: UseMeetingAudioProps) {
   // Queue-based processing to avoid dropping speech segments
-  const processingQueueRef = useRef<string[]>([]);
+  const processingQueueRef = useRef<Blob[]>([]);
   const isProcessingRef = useRef(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [hasQueuedAudio, setHasQueuedAudio] = useState(false);
@@ -188,20 +190,12 @@ export function useMeetingAudio({
         break;
       }
 
-      const base64Audio = processingQueueRef.current.shift()!;
+      const audioBlob = processingQueueRef.current.shift()!;
 
       // Update queue state
       setHasQueuedAudio(processingQueueRef.current.length > 0);
 
       try {
-        // Convert base64 to blob
-        const binaryString = atob(base64Audio);
-        const bytes = new Uint8Array(binaryString.length);
-        for (let i = 0; i < binaryString.length; i++) {
-          bytes[i] = binaryString.charCodeAt(i);
-        }
-        const audioBlob = new Blob([bytes], { type: 'audio/wav' });
-
         // Transcribe with the settings current now, not those of the render
         // that created processQueue: a language change mid-meeting applies
         // from the next segment on.
@@ -281,9 +275,35 @@ export function useMeetingAudio({
       return;
     }
 
-    let unlistenSpeechDetected: (() => void) | undefined;
     let unlistenSpeechStart: (() => void) | undefined;
+    // Set by this run's cleanup. Clips still in flight on this run's channel
+    // after its capture was stopped are dropped, as an unlistened event was.
+    let stopped = false;
     isSetupCompleteRef.current = false;
+
+    // Speech clips (sent when speech ends) arrive as WAV bytes on this channel,
+    // for this capture only.
+    const onClip = speechClipChannel((audioBlob) => {
+      if (stopped || !enabledRef.current) return;
+
+      // Prevent unbounded queue growth when STT is slower than audio capture
+      if (processingQueueRef.current.length >= MAX_QUEUE_SIZE) {
+        processingQueueRef.current.shift(); // Drop oldest segment
+        droppedCountRef.current++;
+        console.warn('[MeetingAudio] Queue full, dropping oldest segment');
+
+        // Notify user after significant drops (actionable threshold)
+        if (droppedCountRef.current === 10) {
+          onErrorRef.current?.(new Error(
+            'Meeting audio backlog detected. Consider using a faster STT provider.'
+          ));
+        }
+      }
+
+      // Queue instead of dropping
+      processingQueueRef.current.push(audioBlob);
+      processQueue();
+    });
 
     const setup = async () => {
       try {
@@ -295,6 +315,7 @@ export function useMeetingAudio({
         await invoke('start_system_audio_capture', {
           vadConfig: MEETING_VAD_CONFIG,
           deviceId,
+          onClip,
         });
 
         console.log('[MeetingAudio] System audio capture started');
@@ -310,31 +331,6 @@ export function useMeetingAudio({
           if (!enabledRef.current) return;
           console.log('[MeetingAudio] Guest started speaking');
           setHasQueuedAudio(true); // Show indicator immediately when guest starts speaking
-        });
-
-        // Listen for speech detected events (fires when speech ends)
-        unlistenSpeechDetected = await listen('speech-detected', async (event) => {
-          if (!enabledRef.current) return;
-
-          const base64Audio = event.payload as string;
-
-          // Prevent unbounded queue growth when STT is slower than audio capture
-          if (processingQueueRef.current.length >= MAX_QUEUE_SIZE) {
-            processingQueueRef.current.shift(); // Drop oldest segment
-            droppedCountRef.current++;
-            console.warn('[MeetingAudio] Queue full, dropping oldest segment');
-
-            // Notify user after significant drops (actionable threshold)
-            if (droppedCountRef.current === 10) {
-              onErrorRef.current?.(new Error(
-                'Meeting audio backlog detected. Consider using a faster STT provider.'
-              ));
-            }
-          }
-
-          // Queue instead of dropping
-          processingQueueRef.current.push(base64Audio);
-          processQueue();
         });
 
         isSetupCompleteRef.current = true;
@@ -358,12 +354,12 @@ export function useMeetingAudio({
       // - stop_system_audio_capture has error handling (idempotent if not started)
       // - Ref/state cleanup is always safe
 
+      // Clips arriving late on this run's channel are dropped from here on.
+      stopped = true;
+
       // Cleanup event listeners (safe even if undefined)
       if (unlistenSpeechStart) {
         unlistenSpeechStart();
-      }
-      if (unlistenSpeechDetected) {
-        unlistenSpeechDetected();
       }
 
       // Stop system audio capture (idempotent, handles "not started" gracefully)

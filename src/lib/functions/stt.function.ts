@@ -154,17 +154,16 @@ export const isUsableTranscription = (
 // Meetwings STT function
 async function fetchMeetwingsSTT(audio: File | Blob): Promise<string> {
   try {
-    // Convert audio to base64
-    const audioBase64 = await blobToBase64(audio);
+    // The WAV goes as the raw request body: Rust reads the bytes as they are,
+    // where base64 in a JSON argument was text it had to copy and decode (#114).
+    const audioBytes = new Uint8Array(await audio.arrayBuffer());
 
     // Call Tauri command
     const response = await invoke<{
       success: boolean;
       transcription?: string;
       error?: string;
-    }>("transcribe_audio", {
-      audioBase64,
-    });
+    }>("transcribe_audio", audioBytes);
 
     if (response.success && response.transcription) {
       return response.transcription;

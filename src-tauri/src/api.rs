@@ -1,4 +1,5 @@
-use base64::{engine::general_purpose, Engine as _};
+mod audio_body;
+
 use futures_util::StreamExt;
 use reqwest::multipart::{Form, Part};
 use reqwest::Url;
@@ -174,11 +175,12 @@ pub struct UserAudioConfig {
     headers: Option<Vec<UserAudioHeader>>,
 }
 
-// Audio API Command
+// Audio API Command. The audio is the request body: raw WAV bytes from
+// `invoke("transcribe_audio", bytes)`, or the older `{ audioBase64 }` JSON.
 #[tauri::command]
 pub async fn transcribe_audio(
     app: AppHandle,
-    audio_base64: String,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<AudioResponse, String> {
     let (_, _, selected_model) = get_stored_credentials(&app).await?;
     let provider = selected_model.as_ref().map(|model| model.provider.clone());
@@ -190,7 +192,7 @@ pub async fn transcribe_audio(
             .to_string()
     })?;
 
-    let audio_bytes = decode_audio_base64(&audio_base64)?;
+    let audio_bytes = audio_body::audio_from_body(request.body())?;
     let client = reqwest::Client::new();
     let error_provider = provider.clone();
     let error_model = model.clone();
@@ -369,19 +371,6 @@ fn map_api_error_message(error_rules: &[ApiConfigError], sources: &[String]) -> 
             "Something went wrong. Please try switching to a different model or contact support."
                 .to_string()
         })
-}
-
-fn decode_audio_base64(audio_base64: &str) -> Result<Vec<u8>, String> {
-    let trimmed = audio_base64.trim();
-    let base64_str = if let Some(idx) = trimmed.find(',') {
-        &trimmed[idx + 1..]
-    } else {
-        trimmed
-    };
-
-    general_purpose::STANDARD
-        .decode(base64_str)
-        .map_err(|e| format!("Failed to decode audio data: {}", e))
 }
 
 async fn perform_user_audio_transcription(
