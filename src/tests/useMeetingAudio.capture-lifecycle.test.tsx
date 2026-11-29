@@ -18,7 +18,12 @@ const mocks = vi.hoisted(() => ({
   fetchSTT: vi.fn(),
 }));
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+// Speech clips arrive on the Channel passed to start_system_audio_capture
+// (#114); FakeChannel lets the tests deliver them as Rust would.
+vi.mock("@tauri-apps/api/core", async () => ({
+  invoke: mocks.invoke,
+  Channel: (await import("./helpers/tauri-channel")).FakeChannel,
+}));
 
 // Same deep-import mock as useMeetingAudio.stt-failures.test.tsx: only fetchSTT
 // is replaced, isUsableTranscription stays real.
@@ -38,11 +43,11 @@ vi.mock("@tauri-apps/api/event", () => ({
   ),
 }));
 
+import { clipBytes, lastClipChannel } from "./helpers/tauri-channel";
 import { useMeetingAudio } from "@/hooks/useMeetingAudio";
 
 type Props = Parameters<typeof useMeetingAudio>[0];
 
-const FAKE_AUDIO = btoa("fake-audio-bytes");
 
 const makeProps = (overrides: Partial<Props> = {}): Props => ({
   enabled: true,
@@ -63,16 +68,16 @@ const flush = async () => {
   });
 };
 
-const fire = async (event: string, payload: unknown = FAKE_AUDIO) => {
-  const cbs = [...(listeners.get(event) ?? [])];
+/** Plays Rust's side: one speech clip on the channel capture started with. */
+const deliverClip = async () => {
+  const channel = lastClipChannel(mocks.invoke);
   await act(async () => {
-    cbs.forEach((cb) => cb({ payload }));
+    channel.onmessage(clipBytes());
   });
   await flush();
 };
 
-const waitForSetup = () =>
-  waitFor(() => expect(listeners.get("speech-detected")?.size ?? 0).toBe(1));
+const waitForSetup = () => waitFor(() => lastClipChannel(mocks.invoke));
 
 const callsTo = (command: string) =>
   mocks.invoke.mock.calls.filter(([name]) => name === command).length;
@@ -99,7 +104,11 @@ describe("useMeetingAudio - capture survives a settings reload", () => {
 
     expect(callsTo("stop_system_audio_capture")).toBe(0);
     expect(callsTo("start_system_audio_capture")).toBe(1);
-    expect(listeners.get("speech-detected")?.size).toBe(1);
+
+    // The capture's clip channel still delivers after the reload.
+    mocks.fetchSTT.mockResolvedValue("Still listening.");
+    await deliverClip();
+    await waitFor(() => expect(mocks.fetchSTT).toHaveBeenCalledTimes(1));
   });
 
   it("still transcribes speech that was queued when the settings reloaded", async () => {
@@ -119,8 +128,8 @@ describe("useMeetingAudio - capture survives a settings reload", () => {
     const view = mount(props);
     await waitForSetup();
 
-    await fire("speech-detected");
-    await fire("speech-detected");
+    await deliverClip();
+    await deliverClip();
 
     view.rerender({ ...props, selectedSttProvider: reloadedProvider() });
     await flush();
@@ -143,7 +152,7 @@ describe("useMeetingAudio - capture survives a settings reload", () => {
 
     view.rerender({ ...props, sttLanguage: "de" });
     await flush();
-    await fire("speech-detected");
+    await deliverClip();
 
     await waitFor(() => expect(mocks.fetchSTT).toHaveBeenCalledTimes(1));
     expect(mocks.fetchSTT.mock.calls[0][0].language).toBe("de");

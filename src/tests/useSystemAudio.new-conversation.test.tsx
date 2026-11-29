@@ -22,7 +22,10 @@ vi.mock("@/hooks", () => ({
   useWindowResize: () => ({ resizeWindow: vi.fn() }),
   useGlobalShortcuts: () => ({ registerSystemAudioCallback: vi.fn() }),
 }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(true) }));
+vi.mock("@tauri-apps/api/core", async () => ({
+  invoke: vi.fn().mockResolvedValue(true),
+  Channel: (await import("./helpers/tauri-channel")).FakeChannel,
+}));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(vi.fn()) }));
 // setup.ts stubs localStorage with no-op mocks, so the write is what's observable.
 vi.mock("@/lib/storage/active-conversation.storage", async (importOriginal) => ({

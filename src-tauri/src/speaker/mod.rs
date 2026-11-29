@@ -17,6 +17,7 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux::{SpeakerInput as PlatformSpeakerInput, SpeakerStream as PlatformSpeakerStream};
 
+mod clip;
 mod commands;
 
 // Re-export commands for tauri handler

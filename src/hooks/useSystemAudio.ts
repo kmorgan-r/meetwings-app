@@ -24,6 +24,7 @@ import {
 } from "@/lib";
 import { Message } from "@/types/completion";
 import { setCapturingConversationId } from "@/lib/storage/active-conversation.storage";
+import { speechClipChannel } from "@/lib/functions/speech-clip";
 import { useReportCaptureActivity } from "@/lib/updater/recording-activity.store";
 
 // VAD Configuration interface matching Rust
@@ -265,110 +266,87 @@ export function useSystemAudio() {
     };
   }, []);
 
-  // Handle single speech detection event (both VAD and continuous modes)
+  // Handles one speech clip (both VAD and continuous modes) from a capture
+  // this hook started; clips arrive on the channel passed at start (#114).
+  // Refreshed on every render so that channel always runs with current state.
+  const handleSpeechClipRef = useRef<(audioBlob: Blob) => Promise<void>>(
+    async () => {}
+  );
   useEffect(() => {
-    let speechUnlisten: (() => void) | undefined;
-
-    const setupEventListener = async () => {
+    handleSpeechClipRef.current = async (audioBlob: Blob) => {
       try {
-        speechUnlisten = await listen("speech-detected", async (event) => {
-          try {
-            if (!capturing) return;
+        if (!capturing) return;
 
-            const base64Audio = event.payload as string;
-            // Convert to blob
-            const binaryString = atob(base64Audio);
-            const bytes = new Uint8Array(binaryString.length);
-            for (let i = 0; i < binaryString.length; i++) {
-              bytes[i] = binaryString.charCodeAt(i);
-            }
-            const audioBlob = new Blob([bytes], { type: "audio/wav" });
+        const useMeetwingsAPI = await shouldUseMeetwingsAPI();
+        if (!selectedSttProvider.provider && !useMeetwingsAPI) {
+          setError("No speech provider selected.");
+          return;
+        }
 
-            const useMeetwingsAPI = await shouldUseMeetwingsAPI();
-            if (!selectedSttProvider.provider && !useMeetwingsAPI) {
-              setError("No speech provider selected.");
-              return;
-            }
+        const providerConfig = allSttProviders.find(
+          (p) => p.id === selectedSttProvider.provider
+        );
 
-            const providerConfig = allSttProviders.find(
-              (p) => p.id === selectedSttProvider.provider
-            );
+        if (!providerConfig && !useMeetwingsAPI) {
+          setError("Speech provider config not found.");
+          return;
+        }
 
-            if (!providerConfig && !useMeetwingsAPI) {
-              setError("Speech provider config not found.");
-              return;
-            }
+        setIsProcessing(true);
 
-            setIsProcessing(true);
-
-            // Add timeout wrapper for STT request (30 seconds)
-            const sttPromise = fetchSTT({
-              provider: providerConfig,
-              selectedProvider: selectedSttProvider,
-              audio: audioBlob,
-              language: sttLanguage,
-            });
-
-            const timeoutPromise = new Promise<string>((_, reject) => {
-              setTimeout(
-                () => reject(new Error("Speech transcription timed out (30s)")),
-                30000
-              );
-            });
-
-            try {
-              const transcription = await Promise.race([
-                sttPromise,
-                timeoutPromise,
-              ]);
-
-              if (transcription.trim()) {
-                setLastTranscription(transcription);
-                setError("");
-
-                const effectiveSystemPrompt = useSystemPrompt
-                  ? systemPrompt || DEFAULT_SYSTEM_PROMPT
-                  : contextContent || DEFAULT_SYSTEM_PROMPT;
-
-                const previousMessages = conversation.messages.map((msg) => {
-                  return { role: msg.role, content: msg.content };
-                });
-
-                await processWithAI(
-                  transcription,
-                  effectiveSystemPrompt,
-                  previousMessages
-                );
-              } else {
-                setError("Received empty transcription");
-              }
-            } catch (sttError: any) {
-              console.error("STT Error:", sttError);
-              setError(sttError.message || "Failed to transcribe audio");
-              setIsPopoverOpen(true);
-            }
-          } catch (err) {
-            setError("Failed to process speech");
-          } finally {
-            setIsProcessing(false);
-          }
+        // Add timeout wrapper for STT request (30 seconds)
+        const sttPromise = fetchSTT({
+          provider: providerConfig,
+          selectedProvider: selectedSttProvider,
+          audio: audioBlob,
+          language: sttLanguage,
         });
+
+        const timeoutPromise = new Promise<string>((_, reject) => {
+          setTimeout(
+            () => reject(new Error("Speech transcription timed out (30s)")),
+            30000
+          );
+        });
+
+        try {
+          const transcription = await Promise.race([
+            sttPromise,
+            timeoutPromise,
+          ]);
+
+          if (transcription.trim()) {
+            setLastTranscription(transcription);
+            setError("");
+
+            const effectiveSystemPrompt = useSystemPrompt
+              ? systemPrompt || DEFAULT_SYSTEM_PROMPT
+              : contextContent || DEFAULT_SYSTEM_PROMPT;
+
+            const previousMessages = conversation.messages.map((msg) => {
+              return { role: msg.role, content: msg.content };
+            });
+
+            await processWithAI(
+              transcription,
+              effectiveSystemPrompt,
+              previousMessages
+            );
+          } else {
+            setError("Received empty transcription");
+          }
+        } catch (sttError: any) {
+          console.error("STT Error:", sttError);
+          setError(sttError.message || "Failed to transcribe audio");
+          setIsPopoverOpen(true);
+        }
       } catch (err) {
-        setError("Failed to setup speech listener");
+        setError("Failed to process speech");
+      } finally {
+        setIsProcessing(false);
       }
     };
-
-    setupEventListener();
-
-    return () => {
-      if (speechUnlisten) speechUnlisten();
-    };
-  }, [
-    capturing,
-    selectedSttProvider,
-    allSttProviders,
-    conversation.messages.length,
-  ]);
+  });
 
   // Context management functions
   const saveContextSettings = useCallback(
@@ -467,6 +445,7 @@ export function useSystemAudio() {
       await invoke<string>("start_system_audio_capture", {
         vadConfig: vadConfig,
         deviceId: deviceId,
+        onClip: speechClipChannel((audio) => handleSpeechClipRef.current(audio)),
       });
     } catch (err) {
       console.error("Failed to start continuous recording:", err);
@@ -623,6 +602,7 @@ export function useSystemAudio() {
       await invoke<string>("start_system_audio_capture", {
         vadConfig: vadConfig,
         deviceId: deviceId,
+        onClip: speechClipChannel((audio) => handleSpeechClipRef.current(audio)),
       });
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);

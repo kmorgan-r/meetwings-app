@@ -1,16 +1,15 @@
 // Meetwings AI Speech Detection, and capture system audio (speaker output) as a stream of f32 samples.
+use super::clip;
 use crate::meeting_detect::log_line;
 use crate::speaker::SpeakerInput;
 use anyhow::Result;
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use futures_util::StreamExt;
-use hound::{WavSpec, WavWriter};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Listener, Manager};
 use tauri_plugin_shell::ShellExt;
 use tracing::{error, warn};
@@ -45,11 +44,14 @@ impl Default for VadConfig {
     }
 }
 
+/// `on_clip` receives each speech clip as raw WAV bytes (an ArrayBuffer in
+/// the webview); see `send_clip`.
 #[tauri::command]
 pub async fn start_system_audio_capture(
     app: AppHandle,
     vad_config: Option<VadConfig>,
     device_id: Option<String>,
+    on_clip: Channel,
 ) -> Result<(), String> {
     let state = app.state::<crate::AudioState>();
 
@@ -126,9 +128,9 @@ pub async fn start_system_audio_capture(
 
     let task = tokio::spawn(async move {
         if vad_config.enabled {
-            run_vad_capture(app_clone.clone(), stream, sr, vad_config).await;
+            run_vad_capture(app_clone.clone(), stream, sr, vad_config, on_clip).await;
         } else {
-            run_continuous_capture(app_clone.clone(), stream, sr, vad_config).await;
+            run_continuous_capture(app_clone.clone(), stream, sr, vad_config, on_clip).await;
         }
         // Reached only when the stream ended on its own (VAD) or a continuous
         // recording finished; a stop aborts the task before this line.
@@ -153,11 +155,16 @@ async fn run_vad_capture(
     stream: impl StreamExt<Item = f32> + Unpin,
     sr: u32,
     config: VadConfig,
+    on_clip: Channel,
 ) {
     let mut stream = stream;
     let mut buffer: VecDeque<f32> = VecDeque::new();
-    let mut pre_speech: VecDeque<f32> =
-        VecDeque::with_capacity(config.pre_speech_chunks * config.hop_size);
+    let pre_speech_cap = config.pre_speech_chunks * config.hop_size;
+    let mut pre_speech: VecDeque<f32> = VecDeque::with_capacity(pre_speech_cap);
+    // One hop of samples, reused for every hop.
+    let mut mono: Vec<f32> = Vec::with_capacity(config.hop_size);
+    // Keeps its capacity across clips, so after the first long clip the
+    // following ones are collected without reallocating.
     let mut speech_buffer = Vec::new();
     let mut in_speech = false;
     let mut silence_chunks = 0;
@@ -170,16 +177,12 @@ async fn run_vad_capture(
 
         // Process in fixed chunks for VAD analysis
         while buffer.len() >= config.hop_size {
-            let mut mono = Vec::with_capacity(config.hop_size);
-            for _ in 0..config.hop_size {
-                if let Some(v) = buffer.pop_front() {
-                    mono.push(v);
-                }
-            }
+            mono.clear();
+            mono.extend(buffer.drain(..config.hop_size));
             stats.add(&app, sr, mono.len());
 
             // Apply noise gate BEFORE VAD (critical for accuracy)
-            let mono = apply_noise_gate(&mono, config.noise_gate_threshold);
+            clip::noise_gate_in_place(&mut mono, config.noise_gate_threshold);
 
             let (rms, peak) = calculate_audio_metrics(&mono);
             let is_speech = rms > config.sensitivity_rms || peak > config.peak_threshold;
@@ -202,10 +205,9 @@ async fn run_vad_capture(
 
                 // Safety cap: force emit if exceeds 30s
                 if speech_buffer.len() > max_samples {
-                    let normalized_buffer = normalize_audio_level(&speech_buffer, 0.1);
-                    if let Ok(b64) = speech_wav_b64(&app, sr, &normalized_buffer) {
-                        // let duration = speech_buffer.len() as f32 / sr as f32;
-                        let _ = app.emit("speech-detected", b64);
+                    clip::normalize_in_place(&mut speech_buffer, 0.1);
+                    if let Err(e) = deliver_clip(&app, &on_clip, sr, &speech_buffer) {
+                        error!("Failed to send speech clip: {}", e);
                     }
                     speech_buffer.clear();
                     in_speech = false;
@@ -233,13 +235,10 @@ async fn run_vad_capture(
                                 speech_buffer.truncate(speech_buffer.len() - trim_amount);
                             }
 
-                            // Emit complete speech segment
-                            let normalized_buffer = normalize_audio_level(&speech_buffer, 0.1);
-                            if let Ok(b64) = speech_wav_b64(&app, sr, &normalized_buffer) {
-                                // let duration = speech_buffer.len() as f32 / sr as f32;
-                                let _ = app.emit("speech-detected", b64);
-                            } else {
-                                error!("Failed to encode speech to WAV");
+                            // Send the complete speech segment
+                            clip::normalize_in_place(&mut speech_buffer, 0.1);
+                            if let Err(e) = deliver_clip(&app, &on_clip, sr, &speech_buffer) {
+                                error!("Failed to send speech clip: {}", e);
                                 let _ = app.emit("audio-encoding-error", "Failed to encode speech");
                             }
                         } else {
@@ -257,17 +256,7 @@ async fn run_vad_capture(
                     }
                 } else {
                     // Not in speech yet - maintain rolling pre-speech buffer
-                    pre_speech.extend(mono);
-
-                    // Trim excess (maintain fixed size)
-                    while pre_speech.len() > config.pre_speech_chunks * config.hop_size {
-                        pre_speech.pop_front();
-                    }
-
-                    // Periodically shrink capacity to prevent memory bloat
-                    if pre_speech.len() == config.pre_speech_chunks * config.hop_size {
-                        pre_speech.shrink_to_fit();
-                    }
+                    clip::push_recent(&mut pre_speech, &mono, pre_speech_cap);
                 }
             }
         }
@@ -280,6 +269,7 @@ async fn run_continuous_capture(
     stream: impl StreamExt<Item = f32> + Unpin,
     sr: u32,
     config: VadConfig,
+    on_clip: Channel,
 ) {
     let mut stream = stream;
     let max_samples = (sr as u64 * config.max_recording_duration_secs) as usize;
@@ -356,22 +346,15 @@ async fn run_continuous_capture(
     // Clean up event listener (CRITICAL)
     app.unlisten(stop_listener);
 
-    // Process and emit audio
+    // Process and send audio
     if !audio_buffer.is_empty() {
-        // let duration = start_time.elapsed().as_secs_f32();
-
         // Apply noise gate
-        let cleaned_audio = apply_noise_gate(&audio_buffer, config.noise_gate_threshold);
-        let cleaned_audio = normalize_audio_level(&cleaned_audio, 0.1);
+        clip::noise_gate_in_place(&mut audio_buffer, config.noise_gate_threshold);
+        clip::normalize_in_place(&mut audio_buffer, 0.1);
 
-        match speech_wav_b64(&app, sr, &cleaned_audio) {
-            Ok(b64) => {
-                let _ = app.emit("speech-detected", b64);
-            }
-            Err(e) => {
-                error!("Failed to encode continuous audio: {}", e);
-                let _ = app.emit("audio-encoding-error", e);
-            }
+        if let Err(e) = deliver_clip(&app, &on_clip, sr, &audio_buffer) {
+            error!("Failed to encode continuous audio: {}", e);
+            let _ = app.emit("audio-encoding-error", e);
         }
     } else {
         warn!("No audio captured in continuous mode");
@@ -379,23 +362,6 @@ async fn run_continuous_capture(
     }
 
     let _ = app.emit("continuous-recording-stopped", ());
-}
-
-// Apply noise gate
-fn apply_noise_gate(samples: &[f32], threshold: f32) -> Vec<f32> {
-    const KNEE_RATIO: f32 = 3.0; // Compression ratio for soft knee
-
-    samples
-        .iter()
-        .map(|&s| {
-            let abs = s.abs();
-            if abs < threshold {
-                s * (abs / threshold).powf(1.0 / KNEE_RATIO)
-            } else {
-                s
-            }
-        })
-        .collect()
 }
 
 // Calculate RMS and peak (optimized)
@@ -413,70 +379,41 @@ fn calculate_audio_metrics(chunk: &[f32]) -> (f32, f32) {
     (rms, peak)
 }
 
-fn normalize_audio_level(samples: &[f32], target_rms: f32) -> Vec<f32> {
-    if samples.is_empty() {
-        return Vec::new();
-    }
-
-    let sum_squares: f32 = samples.iter().map(|&s| s * s).sum();
-    let current_rms = (sum_squares / samples.len() as f32).sqrt();
-
-    if current_rms < 0.001 {
-        return samples.to_vec();
-    }
-
-    let gain = (target_rms / current_rms).min(10.0);
-
-    samples
-        .iter()
-        .map(|&s| {
-            let amplified = s * gain;
-            if amplified.abs() > 1.0 {
-                amplified.signum() * (1.0 - (-amplified.abs()).exp())
-            } else {
-                amplified
-            }
-        })
-        .collect()
+/// Sends one speech clip to the webview that started capture, as raw WAV
+/// bytes on its channel; returns the size sent (#114).
+///
+/// Clips used to go out as base64 in a `speech-detected` event. The base64
+/// string, the event's JSON copy of it, and the script Tauri wraps around that
+/// JSON for each listening webview each held the whole clip again in this
+/// process, and the script was copied once more on its way into WebKit. On a
+/// channel, bytes of 1 KiB or more are handed to the webview as the body of an
+/// IPC response and arrive there as an ArrayBuffer, with no text encoding.
+fn send_clip(on_clip: &Channel, sr: u32, samples: &[f32]) -> Result<usize, String> {
+    let wav = clip::speech_wav(sr, samples)?;
+    let bytes = wav.len();
+    on_clip
+        .send(InvokeResponseBody::Raw(wav))
+        .map_err(|e| e.to_string())?;
+    Ok(bytes)
 }
 
-/// Speech-to-text needs no more than 16 kHz. The tap runs at the device rate
-/// (48 kHz on most Macs), so sending that rate made every clip 3x the bytes
-/// through IPC, base64 decoding in the webview, and the upload (#114).
-const STT_SAMPLE_RATE: u32 = 16_000;
-
-/// Area-average resampling down to `to` Hz: each output sample is the mean of
-/// the input samples it covers, which doubles as a crude anti-alias filter.
-/// Enough for speech, and it handles 44.1 kHz as well as 48 kHz.
-fn downsample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
-    let ratio = from as f64 / to as f64;
-    let out_len = (samples.len() as f64 / ratio) as usize;
-    (0..out_len)
-        .map(|i| {
-            let start = (i as f64 * ratio) as usize;
-            let end = (((i + 1) as f64 * ratio) as usize).clamp(start + 1, samples.len());
-            samples[start..end].iter().sum::<f32>() / (end - start) as f32
-        })
-        .collect()
-}
-
-/// A speech clip as WAV base64 at no more than 16 kHz, logged to
-/// detection.log so a lag report shows how much audio crossed into the webview.
-fn speech_wav_b64(app: &AppHandle, sr: u32, samples: &[f32]) -> Result<String, String> {
-    let b64 = if sr > STT_SAMPLE_RATE {
-        samples_to_wav_b64(STT_SAMPLE_RATE, &downsample(samples, sr, STT_SAMPLE_RATE))
-    } else {
-        samples_to_wav_b64(sr, samples)
-    }?;
+/// `send_clip`, logged to detection.log so a lag report shows how much audio
+/// crossed into the webview.
+fn deliver_clip(
+    app: &AppHandle,
+    on_clip: &Channel,
+    sr: u32,
+    samples: &[f32],
+) -> Result<(), String> {
+    let bytes = send_clip(on_clip, sr, samples)?;
     log_line(
         app,
         &format!(
-            "capture clip secs={:.1} b64_bytes={}",
-            samples.len() as f32 / sr as f32,
-            b64.len()
+            "capture clip secs={:.1} wav_bytes={bytes}",
+            samples.len() as f32 / sr as f32
         ),
     );
-    Ok(b64)
+    Ok(())
 }
 
 /// One `capture stats` line into detection.log every 10 s (#114): samples the
@@ -512,46 +449,6 @@ impl CaptureStats {
             *self = Self::new();
         }
     }
-}
-
-// Convert samples to WAV base64 (with proper error handling)
-fn samples_to_wav_b64(sample_rate: u32, mono_f32: &[f32]) -> Result<String, String> {
-    // Validate sample rate
-    if !(8000..=96000).contains(&sample_rate) {
-        error!("Invalid sample rate: {}", sample_rate);
-        return Err(format!(
-            "Invalid sample rate: {}. Expected 8000-96000 Hz",
-            sample_rate
-        ));
-    }
-
-    // Validate buffer
-    if mono_f32.is_empty() {
-        return Err("Empty audio buffer".to_string());
-    }
-
-    let mut cursor = Cursor::new(Vec::new());
-    let spec = WavSpec {
-        channels: 1,
-        sample_rate,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-
-    let mut writer = WavWriter::new(&mut cursor, spec).map_err(|e| {
-        error!("Failed to create WAV writer: {}", e);
-        e.to_string()
-    })?;
-
-    for &s in mono_f32 {
-        let clamped = s.clamp(-1.0, 1.0);
-        let sample_i16 = (clamped * i16::MAX as f32) as i16;
-        writer.write_sample(sample_i16).map_err(|e| e.to_string())?;
-    }
-
-    writer.finalize().map_err(|e| e.to_string())?;
-
-    Ok(B64.encode(cursor.into_inner()))
 }
 
 #[tauri::command]
@@ -775,21 +672,44 @@ pub fn get_audio_sample_rate(_app: AppHandle) -> Result<u32, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::downsample;
+    use super::send_clip;
+    use std::sync::{Arc, Mutex};
+    use tauri::ipc::{Channel, InvokeResponseBody};
+
+    fn recording_channel() -> (Channel, Arc<Mutex<Vec<InvokeResponseBody>>>) {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let sink = sent.clone();
+        let channel = Channel::new(move |body| {
+            sink.lock().unwrap().push(body);
+            Ok(())
+        });
+        (channel, sent)
+    }
 
     #[test]
-    fn downsample_keeps_duration_and_level() {
-        // One second at 48 kHz and 44.1 kHz both become one second at 16 kHz.
-        assert_eq!(downsample(&[0.5; 48_000], 48_000, 16_000).len(), 16_000);
-        assert_eq!(downsample(&[0.5; 44_100], 44_100, 16_000).len(), 16_000);
-        // A constant signal keeps its level (no gain from the averaging).
-        assert!(downsample(&[0.5; 44_100], 44_100, 16_000)
-            .iter()
-            .all(|&s| (s - 0.5).abs() < 1e-6));
-        // 48 kHz -> 16 kHz averages each run of three.
-        let out = downsample(&[0.0, 0.3, 0.6, 1.0, 1.0, 1.0], 48_000, 16_000);
-        assert_eq!(out.len(), 2);
-        assert!((out[0] - 0.3).abs() < 1e-6 && (out[1] - 1.0).abs() < 1e-6);
-        assert!(downsample(&[], 48_000, 16_000).is_empty());
+    fn clips_reach_the_webview_as_raw_wav_bytes() {
+        let (channel, sent) = recording_channel();
+
+        let bytes = send_clip(&channel, 48_000, &[0.25; 48_000]).unwrap();
+
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        match &sent[0] {
+            InvokeResponseBody::Raw(wav) => {
+                assert_eq!(&wav[..4], b"RIFF");
+                assert_eq!(&wav[8..12], b"WAVE");
+                // One second at 48 kHz leaves as one second at 16 kHz.
+                assert_eq!(wav.len(), 44 + 2 * 16_000);
+                assert_eq!(bytes, wav.len());
+            }
+            other => panic!("clip sent as {other:?}, not raw bytes"),
+        }
+    }
+
+    #[test]
+    fn a_clip_that_cannot_be_encoded_is_not_sent() {
+        let (channel, sent) = recording_channel();
+        assert!(send_clip(&channel, 48_000, &[]).is_err());
+        assert!(sent.lock().unwrap().is_empty());
     }
 }

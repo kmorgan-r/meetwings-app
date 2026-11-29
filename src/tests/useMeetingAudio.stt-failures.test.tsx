@@ -10,7 +10,12 @@ const mocks = vi.hoisted(() => ({
   fetchSTT: vi.fn(),
 }));
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+// Speech clips arrive on the Channel passed to start_system_audio_capture
+// (#114); FakeChannel lets the tests deliver them as Rust would.
+vi.mock("@tauri-apps/api/core", async () => ({
+  invoke: mocks.invoke,
+  Channel: (await import("./helpers/tauri-channel")).FakeChannel,
+}));
 
 // Deep-imported (not the @/lib barrel): useMeetingAudio does
 // `import { fetchSTT } from '@/lib'`, which re-exports from
@@ -27,9 +32,7 @@ vi.mock("@/lib/functions/stt.function", async (importOriginal) => ({
   fetchSTT: mocks.fetchSTT,
 }));
 
-// Registry keyed by event name holding EVERY registered callback, so a leak
-// (double registration) would be observable, and unlisten removes only its
-// own callback.
+// The hook still listens for `speech-start` events.
 const listeners = new Map<string, Set<(e: { payload: unknown }) => void>>();
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(
@@ -41,6 +44,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   ),
 }));
 
+import { clipBytes, lastClipChannel } from "./helpers/tauri-channel";
 import {
   useMeetingAudio,
   EMPTY_TRANSCRIPTION_MESSAGE,
@@ -69,7 +73,6 @@ type Props = Parameters<typeof useMeetingAudio>[0];
 // a shared reference keeps these cases independent of that guarantee.
 const SELECTED_STT_PROVIDER = { provider: "openai", variables: {} };
 
-const FAKE_AUDIO = btoa("fake-audio-bytes");
 
 const makeProps = (overrides: Partial<Props> = {}): Props => ({
   enabled: true,
@@ -91,17 +94,17 @@ const flush = async () => {
   });
 };
 
-const fire = async (event: string, payload: unknown = FAKE_AUDIO) => {
-  const cbs = [...(listeners.get(event) ?? [])];
+/** Plays Rust's side: one speech clip on the channel capture started with. */
+const deliverClip = async () => {
+  const channel = lastClipChannel(mocks.invoke);
   await act(async () => {
-    cbs.forEach((cb) => cb({ payload }));
+    channel.onmessage(clipBytes());
   });
   await flush();
 };
 
 /** Rule 1: settle on a positive marker before asserting an absence. */
-const waitForSetup = () =>
-  waitFor(() => expect(listeners.get("speech-detected")?.size ?? 0).toBe(1));
+const waitForSetup = () => waitFor(() => lastClipChannel(mocks.invoke));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -153,19 +156,19 @@ describe("useMeetingAudio - failing STT provider visibility", () => {
     await waitForSetup();
 
     // threshold - 1 = 2 failing segments: no report yet.
-    await fire("speech-detected");
-    await fire("speech-detected");
+    await deliverClip();
+    await deliverClip();
     await waitFor(() => expect(mocks.fetchSTT).toHaveBeenCalledTimes(2));
     expect(onError).not.toHaveBeenCalled();
 
     // The 3rd (threshold) segment reports exactly once.
-    await fire("speech-detected");
+    await deliverClip();
     await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
 
     // 5 more failing segments: still exactly once - the report is latched
     // for the session, not re-armed on every failure past the threshold.
     for (let i = 0; i < 5; i++) {
-      await fire("speech-detected");
+      await deliverClip();
     }
     await waitFor(() => expect(mocks.fetchSTT).toHaveBeenCalledTimes(8));
     expect(onError).toHaveBeenCalledTimes(1);
@@ -186,7 +189,7 @@ describe("useMeetingAudio - failing STT provider visibility", () => {
     await waitForSetup();
 
     for (let i = 0; i < 3; i++) {
-      await fire("speech-detected");
+      await deliverClip();
     }
     await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
 
@@ -212,13 +215,13 @@ describe("useMeetingAudio - failing STT provider visibility", () => {
     // counting failures directly is off by one against a correct
     // implementation.
     for (let i = 0; i < 5; i++) {
-      await fire("speech-detected");
+      await deliverClip();
     }
     await waitFor(() => expect(mocks.fetchSTT).toHaveBeenCalledTimes(5));
     expect(onError).not.toHaveBeenCalled();
 
     // Segment 6: the 3rd consecutive failure since the reset.
-    await fire("speech-detected");
+    await deliverClip();
     await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
   });
 
@@ -241,7 +244,7 @@ describe("useMeetingAudio - failing STT provider visibility", () => {
     // transcribed") for anything still queued when disabled is observed, so
     // a 2-segment setup would fail against a correct implementation for an
     // unrelated reason.
-    await fire("speech-detected");
+    await deliverClip();
 
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
@@ -268,7 +271,7 @@ describe("useMeetingAudio - failing STT provider visibility", () => {
     await waitForSetup();
 
     for (let i = 0; i < 3; i++) {
-      await fire("speech-detected");
+      await deliverClip();
     }
     await waitFor(() => expect(mocks.fetchSTT).toHaveBeenCalledTimes(3));
 
@@ -288,7 +291,7 @@ describe("useMeetingAudio - failing STT provider visibility", () => {
     await waitForSetup();
 
     for (let i = 0; i < EMPTY_TRANSCRIPTION_REPORT_THRESHOLD; i++) {
-      await fire("speech-detected");
+      await deliverClip();
     }
 
     await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
@@ -305,7 +308,7 @@ describe("useMeetingAudio - failing STT provider visibility", () => {
     await waitForSetup();
 
     for (let i = 0; i < 3; i++) {
-      await fire("speech-detected");
+      await deliverClip();
     }
     await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
 
@@ -316,7 +319,7 @@ describe("useMeetingAudio - failing STT provider visibility", () => {
     await waitForSetup();
 
     for (let i = 0; i < 3; i++) {
-      await fire("speech-detected");
+      await deliverClip();
     }
     await waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
   });
@@ -339,7 +342,7 @@ describe("useMeetingAudio - audio captured but nothing transcribed", () => {
     await waitForSetup();
 
     for (let i = 0; i < EMPTY_TRANSCRIPTION_REPORT_THRESHOLD - 1; i++) {
-      await fire("speech-detected");
+      await deliverClip();
     }
     await waitFor(() =>
       expect(mocks.fetchSTT).toHaveBeenCalledTimes(
@@ -348,7 +351,7 @@ describe("useMeetingAudio - audio captured but nothing transcribed", () => {
     );
     expect(onError).not.toHaveBeenCalled();
 
-    await fire("speech-detected");
+    await deliverClip();
     await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
     expect(onError.mock.calls[0][0].message).toBe(EMPTY_TRANSCRIPTION_MESSAGE);
 
@@ -356,7 +359,7 @@ describe("useMeetingAudio - audio captured but nothing transcribed", () => {
     // lands on an unbudgeted toast in Audio.tsx, so re-arming turns a bad
     // audio source into a toast storm for the rest of the call.
     for (let i = 0; i < 5; i++) {
-      await fire("speech-detected");
+      await deliverClip();
     }
     expect(onError).toHaveBeenCalledTimes(1);
 
@@ -380,14 +383,14 @@ describe("useMeetingAudio - audio captured but nothing transcribed", () => {
 
     const segments = 2 * EMPTY_TRANSCRIPTION_REPORT_THRESHOLD - 1;
     for (let i = 0; i < segments; i++) {
-      await fire("speech-detected");
+      await deliverClip();
     }
     await waitFor(() =>
       expect(mocks.fetchSTT).toHaveBeenCalledTimes(segments)
     );
     expect(onError).not.toHaveBeenCalled();
 
-    await fire("speech-detected");
+    await deliverClip();
     await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
 
     spy.mockRestore();
@@ -399,8 +402,8 @@ describe("useMeetingAudio - audio captured but nothing transcribed", () => {
     mount(makeProps({}));
     await waitForSetup();
 
-    await fire("speech-detected");
-    await fire("speech-detected");
+    await deliverClip();
+    await deliverClip();
 
     await waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
     expect(spy.mock.calls[0][0]).toContain("transcribed empty");
@@ -419,7 +422,7 @@ describe("useMeetingAudio - audio captured but nothing transcribed", () => {
     await waitForSetup();
 
     for (let i = 0; i < STT_FAILURE_REPORT_THRESHOLD; i++) {
-      await fire("speech-detected");
+      await deliverClip();
     }
 
     await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
