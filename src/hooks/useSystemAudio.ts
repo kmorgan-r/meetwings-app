@@ -335,9 +335,12 @@ export function useSystemAudio() {
           } else {
             setError("Received empty transcription");
           }
-        } catch (sttError: any) {
+        } catch (sttError: unknown) {
           console.error("STT Error:", sttError);
-          setError(sttError.message || "Failed to transcribe audio");
+          setError(
+            (sttError instanceof Error && sttError.message) ||
+              "Failed to transcribe audio"
+          );
           setIsPopoverOpen(true);
         }
       } catch (err) {

@@ -88,6 +88,23 @@ describe("useSystemAudio - speech clips arrive as raw bytes on a channel", () =>
     expect(await blobText(uploaded)).toBe("RIFF a question");
   });
 
+  it("shows why transcription failed when the speech provider can't be reached", async () => {
+    mocks.httpFetch.mockRejectedValue(new Error("connection refused"));
+    const { result } = renderHook(() => useSystemAudio());
+
+    await act(async () => {
+      await result.current.startCapture();
+    });
+    await act(async () => {
+      lastClipChannel(mocks.invoke).onmessage(clipBytes("RIFF a question"));
+    });
+
+    await waitFor(() =>
+      expect(result.current.error).toContain("connection refused")
+    );
+    expect(result.current.lastTranscription).toBe("");
+  });
+
   it("no longer listens for the base64 speech-detected event", async () => {
     renderHook(() => useSystemAudio());
     await act(async () => {
