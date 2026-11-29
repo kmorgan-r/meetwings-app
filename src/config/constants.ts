@@ -61,6 +61,9 @@ export const STORAGE_KEYS = {
   // "later" or "settings"). Present = asked and answered; never asked again.
   MEETING_AUTO_RECORD_OFFER: "meeting_auto_record_offer",
   CALENDAR_AUTO_SELECT_ENABLED: "calendar_auto_select_enabled",
+  // "true" once the "you're running the Intel version" notice (an Intel build
+  // under Rosetta on Apple Silicon, lib/rosetta-notice.ts) was dismissed.
+  ROSETTA_NOTICE_DISMISSED: "rosetta_notice_dismissed",
 
   // User Identity settings
   USER_IDENTITY: "user_identity",

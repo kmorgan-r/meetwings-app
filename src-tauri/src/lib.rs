@@ -37,6 +37,42 @@ fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// `sysctl.proc_translated` for this process: 1 for an Intel build running
+/// under Rosetta on Apple Silicon, 0 when native on Apple Silicon, and `None`
+/// on an Intel Mac, which has no such sysctl.
+#[cfg(target_os = "macos")]
+fn proc_translated() -> Option<i32> {
+    let mut value: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name is NUL-terminated, and `value`/`size` describe a
+    // writable c_int that the kernel fills in.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"sysctl.proc_translated".as_ptr(),
+            (&mut value as *mut libc::c_int).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0).then_some(value)
+}
+
+/// Whether this is an Intel build running under Rosetta on Apple Silicon
+/// (#114). The dashboard shows a notice pointing to the arm64 download, since
+/// the updater keeps an Intel install on Intel builds.
+#[tauri::command]
+fn is_rosetta_translated() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        proc_translated() == Some(1)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 /// First detection.log line of a run: which build this is (#114). On macOS,
 /// `proc_translated=1` means an Intel build running under Rosetta on Apple
 /// Silicon, and an empty value means a native Intel Mac.
@@ -54,7 +90,7 @@ fn log_build_info(app: tauri::AppHandle) {
             format!(
                 " macos={} proc_translated={}",
                 run("/usr/bin/sw_vers", &["-productVersion"]),
-                run("/usr/sbin/sysctl", &["-n", "sysctl.proc_translated"])
+                proc_translated().map(|v| v.to_string()).unwrap_or_default()
             )
         };
         #[cfg(not(target_os = "macos"))]
@@ -236,6 +272,7 @@ pub fn run() {
     let mut builder = builder
         .invoke_handler(tauri::generate_handler![
             get_app_version,
+            is_rosetta_translated,
             window::set_window_height,
             window::open_dashboard,
             window::toggle_dashboard,
@@ -458,4 +495,16 @@ fn init(app_handle: &AppHandle) {
     );
 
     panel.set_delegate(delegate);
+}
+
+// An arm64 process is never translated, so on Apple Silicon (CI's macos-latest)
+// this checks the sysctl call itself: it succeeds and reads 0. The Rosetta case
+// needs an x86_64 build run on Apple Silicon, which CI does not do.
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+mod rosetta_tests {
+    #[test]
+    fn a_native_apple_silicon_build_reads_proc_translated_as_zero() {
+        assert_eq!(super::proc_translated(), Some(0));
+        assert!(!super::is_rosetta_translated());
+    }
 }
