@@ -60,6 +60,12 @@ jobs:
       - name: Disable updater artifacts for this build
         run: echo '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/no-updater.json"
 
+      # Same as publish.yml: without a sealed bundle, Apple Silicon calls the
+      # downloaded app "damaged".
+      - name: Ad-hoc sign the Apple Silicon build
+        if: matrix.arch == 'arm64'
+        run: echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+
       # No tagName/releaseName/releaseId: tauri-action only builds.
       - name: Build DMG
         uses: tauri-apps/tauri-action@v0.5.16
@@ -71,6 +77,10 @@ jobs:
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
         with:
           args: --target ${{ matrix.target }} --bundles dmg --features crash-test --config ${{ runner.temp }}/no-updater.json
+
+      - name: Check the Apple Silicon app is sealed
+        if: matrix.arch == 'arm64'
+        run: codesign --verify --deep --strict --verbose=2 src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Meetwings.app
 
       - name: Upload DMG
         uses: actions/upload-artifact@v4
