@@ -78,9 +78,14 @@ jobs:
         with:
           args: --target ${{ matrix.target }} --bundles dmg --features crash-test --config ${{ runner.temp }}/no-updater.json
 
+      # Checks the app inside the DMG: with --bundles dmg, Tauri deletes the
+      # loose .app once the DMG is built.
       - name: Check the Apple Silicon app is sealed
         if: matrix.arch == 'arm64'
-        run: codesign --verify --deep --strict --verbose=2 src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Meetwings.app
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/dmg/Meetwings.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
 
       - name: Upload DMG
         uses: actions/upload-artifact@v4

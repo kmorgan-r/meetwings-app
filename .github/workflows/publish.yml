@@ -155,10 +155,14 @@ jobs:
           args: ${{ matrix.args }}
 
       # Fails before the stable-name copy goes up, so the website link never
-      # points at an arm64 build that macOS would call "damaged".
+      # points at an arm64 build that macOS would call "damaged". Checks the
+      # app inside the DMG, since that is what users download.
       - name: Check the Apple Silicon app is sealed
         if: contains(matrix.args, 'aarch64-apple-darwin')
-        run: codesign --verify --deep --strict --verbose=2 src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Meetwings.app
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/dmg/Meetwings.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
 
       # Same binaries, uploaded a second time under a name that does not change
       # between releases, so the download links on meetwings.com keep working.
