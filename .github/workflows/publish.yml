@@ -119,6 +119,19 @@ jobs:
       - name: Install frontend deps
         run: npm ci
 
+      # Apple Silicon will not open a downloaded app whose bundle is unsigned.
+      # The linker signs the arm64 binary on its own, but nothing seals the
+      # bundle, so macOS calls the app "damaged" and offers no way past it.
+      # An ad-hoc signature ("-") seals the bundle, and macOS then offers the
+      # usual "Open Anyway" route instead. Intel stays unsigned: it opens that
+      # way already, and an ad-hoc signature changes with every build, which may
+      # make macOS drop its permission grants on each update.
+      # tauri.conf.json turns hardenedRuntime off: with it on and no
+      # entitlements file, macOS blocks the microphone.
+      - name: Ad-hoc sign the Apple Silicon build
+        if: contains(matrix.args, 'aarch64-apple-darwin')
+        run: echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+
       - name: Build & publish
         uses: tauri-apps/tauri-action@v0.5.16
         env:
@@ -140,6 +153,16 @@ jobs:
           includeUpdaterJson: true
           updaterJsonPreferNsis: true
           args: ${{ matrix.args }}
+
+      # Fails before the stable-name copy goes up, so the website link never
+      # points at an arm64 build that macOS would call "damaged". Checks the
+      # app inside the DMG, since that is what users download.
+      - name: Check the Apple Silicon app is sealed
+        if: contains(matrix.args, 'aarch64-apple-darwin')
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/dmg/Meetwings.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
 
       # Same binaries, uploaded a second time under a name that does not change
       # between releases, so the download links on meetwings.com keep working.
