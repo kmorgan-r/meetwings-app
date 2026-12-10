@@ -144,14 +144,16 @@ const TranscriptRow = memo(function TranscriptRow({
         </div>
       </div>
 
-      {/* Original text */}
-      <p className="text-foreground">{entry.original}</p>
+      {/* Original text. wrap-anywhere: ScrollArea's content box is display:table,
+          so one unbreakable run (URL, glitch) widens every row and pushes the
+          copy buttons out of view. */}
+      <p className="text-foreground wrap-anywhere">{entry.original}</p>
 
       {/* Translation section */}
       {sttTranslationEnabled && (
         <div className="mt-2 pt-2 border-t border-muted">
           {entry.translation ? (
-            <p className="text-foreground/80 italic" dir="auto">
+            <p className="text-foreground/80 italic wrap-anywhere" dir="auto">
               {entry.translation}
             </p>
           ) : entry.translationError ? (
