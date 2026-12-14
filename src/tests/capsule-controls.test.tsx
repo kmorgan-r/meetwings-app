@@ -66,6 +66,9 @@ describe("RecordSlot idle", () => {
     const btn = screen.getByRole("button");
     expect(btn).toBeDisabled();
     expect(btn.title).toBe("Configure & verify Speech-to-Text");
+    // Button's base disabled:pointer-events-none would swallow the hover title.
+    expect(btn.className).toContain("disabled:pointer-events-auto");
+    expect(btn.className).not.toContain("disabled:pointer-events-none");
   });
 });
 
@@ -92,6 +95,14 @@ describe("RecordSlot recording", () => {
     expect(screen.getByText("Transcript error").className).toContain("text-destructive");
   });
 
+  it("announces errors in a live region; the ticking clock is outside any", () => {
+    setMicHealth({ listening: true });
+    const { container } = render(<RecordSlot recording onToggle={vi.fn()} />);
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    act(() => setMicHealth({ errored: true }));
+    expect(screen.getByText("Mic error").getAttribute("role")).toBe("status");
+  });
+
   it("never renders a mic icon", () => {
     const { container, rerender } = render(<RecordSlot recording={false} onToggle={vi.fn()} />);
     const mic = '.lucide-mic, .lucide-mic-off';
@@ -115,9 +126,13 @@ describe("StopButton", () => {
 describe("ToolbarToggle", () => {
   it("toggles label and aria-expanded", () => {
     render(<ToolbarToggle />);
-    expect(screen.getByRole("button", { name: "More tools" }).getAttribute("aria-expanded")).not.toBe("true");
+    const closed = screen.getByRole("button", { name: "More tools" });
+    expect(closed.getAttribute("aria-expanded")).toBe("false");
+    expect(closed.title).toBe("More tools");
     fireEvent.click(screen.getByRole("button"));
     expect(getToolbarOpen()).toBe(true);
-    expect(screen.getByRole("button", { name: "Close tools" }).getAttribute("aria-expanded")).toBe("true");
+    const open = screen.getByRole("button", { name: "Close tools" });
+    expect(open.getAttribute("aria-expanded")).toBe("true");
+    expect(open.title).toBe("Close tools");
   });
 });

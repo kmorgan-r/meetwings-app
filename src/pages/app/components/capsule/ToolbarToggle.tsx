@@ -12,7 +12,8 @@ export function ToolbarToggle() {
       size="icon"
       variant="ghost"
       aria-label={open ? "Close tools" : "More tools"}
-      aria-expanded={open ? true : undefined}
+      title={open ? "Close tools" : "More tools"}
+      aria-expanded={open}
       onClick={toggleToolbar}
     >
       {open ? <ChevronLeft /> : <ChevronRight />}

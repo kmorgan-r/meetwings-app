@@ -100,8 +100,7 @@ export const toggleToolbar = (): void => {
   else openToolbar();
 };
 
-// Thin wrapper: every existing caller (useCompletion, useSystemAudio,
-// updater) keeps its `const { resizeWindow } = useWindowResize()` line and
+// Thin wrapper: every existing caller (useCompletion, updater) keeps its `const { resizeWindow } = useWindowResize()` line and
 // its effect deps unchanged. resizeWindow's identity is now permanently
 // stable, which also makes those deps exact.
 export const useWindowResize = () => {

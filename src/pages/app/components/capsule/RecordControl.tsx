@@ -30,7 +30,8 @@ export function RecordSlot({
         title={disabledReason ?? recordTitle()}
         disabled={!!disabledReason}
         onClick={onToggle}
-        className="bg-foreground text-background hover:bg-foreground/90"
+        // pointer-events-auto: a disabled button must still get hover so the title shows.
+        className="bg-foreground text-background hover:bg-foreground/90 disabled:pointer-events-auto disabled:cursor-not-allowed"
       >
         <span className="size-2 rounded-full bg-red-500" />
         Record
@@ -43,7 +44,7 @@ export function RecordSlot({
     <div className="flex items-center gap-2 text-sm">
       <span className="size-2 rounded-full bg-red-500" />
       {text ? (
-        <span className={error ? "text-destructive" : "text-muted-foreground"}>{text}</span>
+        <span role={error ? "status" : undefined} className={error ? "text-destructive" : "text-muted-foreground"}>{text}</span>
       ) : (
         <RecordingClock />
       )}

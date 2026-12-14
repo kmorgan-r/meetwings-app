@@ -201,8 +201,8 @@ const AutoSpeechVADInternal = ({
   });
 
   // Nothing else surfaces a failed mic half. On MicVAD.new() failure vad-react
-  // sets `errored`, `listening` stays false, and the button below renders the
-  // plain MicIcon - identical to "voice input off". Under auto-record that is
+  // sets `errored`, `listening` stays false, and nothing on screen
+  // looks different from "voice input off". Under auto-record that is
   // a silently empty meeting.
   //
   // Deduped per mount, which is the right granularity: this component is keyed

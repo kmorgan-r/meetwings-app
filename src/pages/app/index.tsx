@@ -101,6 +101,8 @@ const App = () => {
     } catch (error) {
       console.error("Failed to minimize overlay:", error);
       setMinimized(false);
+      // The toolbar was closed above; put the window back to match.
+      void resizeWindow(false);
     }
   };
 

@@ -225,10 +225,9 @@ export const Completion = ({
   // spec's "Hide, do not swap"), so this data cannot flow through props or
   // context — it is pushed up into the module store the resize gate reads.
   // Three scalars, one-way, written from one place; the transcript itself is
-  // never duplicated into the store. Keyed on the transcript AND the status
-  // inputs: capture can start/stop while minimized (the dashboard can flip it
-  // cross-window), which changes no transcript entry but must still update
-  // the pill's status dot.
+  // never duplicated into the store. Keyed on the transcript AND recording:
+  // capture can start/stop while minimized, which changes no transcript entry
+  // but must still update the pill's recording state.
   useEffect(() => {
     // This conversation's lines, like the panel, not every meeting since launch.
     const lines = completion.currentMeetingTranscript;
@@ -244,9 +243,9 @@ export const Completion = ({
   // Mounted HERE for the same reason useMeetingAutoRecord is - it needs
   // meetingAssistMode and enableVAD, which useCompletion owns.
   //
-  // canRecord is Audio.tsx:142's `canUseVoice`, repeated rather than lifted:
-  // the mic button there and this one must agree, and the condition is one
-  // boolean. Opening the mic without a provider that can transcribe turns the
+  // canRecord mirrors toggleRecording's start guard (a speech provider or the
+  // Meetwings API), repeated rather than lifted: the two must agree, and the
+  // condition is one boolean. Opening the mic without a provider that can transcribe turns the
   // pill red and collects nothing.
   const canRecord = Boolean(meetwingsApiEnabled || selectedSttProvider.provider);
   usePillRecordAction({

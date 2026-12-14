@@ -225,6 +225,9 @@ describe("minimize button (gate ordering, per the spec)", () => {
 
     await userEvent.click(screen.getByTitle("Minimize"));
     await waitFor(() => expect(getMinimized()).toBe(false));
+    // The toolbar was closed before the invoke; the window must follow, not stay wide.
+    const { resizeWindow } = await import("@/hooks");
+    expect(resizeWindow).toHaveBeenCalledWith(false);
     consoleError.mockRestore();
   });
 });

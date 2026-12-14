@@ -480,7 +480,7 @@ pub fn minimize_overlay(
 
     // Set only once the geometry is actually committed. The rollback arm above
     // leaves the window expanded, and a flag raised before the apply would gate
-    // `set_window_height` against a window that is not a pill — freezing the
+    // `set_window_size` against a window that is not a pill — freezing the
     // overlay at whatever height it happened to have.
     *state.minimized.lock().unwrap() = true;
 
