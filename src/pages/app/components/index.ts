@@ -5,3 +5,4 @@ export * from "./speech/StatusIndicator";
 export * from "./MinimizedPill";
 export * from "./MeetingCard";
 export * from "./RecordingClock";
+export * from "./capsule";
