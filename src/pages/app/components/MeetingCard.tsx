@@ -9,11 +9,11 @@ import {
   setAmberError,
   snoozeAmber,
   STOP_NOTICE_TEXT,
-  stopActiveRecording,
   type CardEvent,
   type MeetingCardState,
 } from "@/lib/meeting-cards.store";
 import { cn } from "@/lib/utils";
+import { RecordingClock } from "./RecordingClock";
 import { isMacOS } from "@/lib/platform";
 import {
   acceptAutoRecordOffer,
@@ -42,17 +42,6 @@ const hhmm = (ms: number) => {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
-/** A 1s ticking clock; `startedAt` is the Date.now() clock. */
-function useElapsed(startedAt: number): string {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, []);
-  const s = Math.max(0, Math.floor((now - startedAt) / 1000));
-  return `${pad(Math.floor(s / 60))}:${pad(s % 60)}`;
-}
-
 function People({ event }: { event: CardEvent }) {
   const more = event.extraCount > 0 ? ` +${event.extraCount}` : "";
   return (
@@ -70,7 +59,6 @@ const SHELL =
   "motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-3";
 
 function RecordingCard({ card, compact }: { card: Extract<Card, { kind: "recording" }>; compact: boolean }) {
-  const elapsed = useElapsed(card.startedAt);
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
   const setHeld = (held: boolean) => {
@@ -87,17 +75,6 @@ function RecordingCard({ card, compact }: { card: Extract<Card, { kind: "recordi
   );
 
   const { event } = card;
-  const stop = (
-    <Button
-      type="button"
-      size="sm"
-      variant="destructive"
-      className="h-6 px-2 text-xs"
-      onClick={() => stopActiveRecording()}
-    >
-      <span aria-hidden="true">■</span> Stop
-    </Button>
-  );
   const when = event && (
     <span className="flex min-w-0 items-center gap-2 text-sm text-foreground/75">
       <span className="shrink-0 tabular-nums">
@@ -132,9 +109,8 @@ function RecordingCard({ card, compact }: { card: Extract<Card, { kind: "recordi
             {compact ? (event?.title ?? card.app) : `${card.app} · recording started`}
           </span>
           <span className="tabular-nums text-muted-foreground" data-testid="meeting-card-timer">
-            {elapsed}
+            <RecordingClock />
           </span>
-          {compact && stop}
         </div>
         {event && compact && event.names.length > 0 && (
           <div className="mt-0.5 flex min-w-0 pl-5 text-sm">
@@ -150,7 +126,6 @@ function RecordingCard({ card, compact }: { card: Extract<Card, { kind: "recordi
             <div className="mt-0.5">{when}</div>
           </>
         )}
-        {!compact && <div className="mt-auto flex justify-end">{stop}</div>}
       </div>
       {/* Purely visual, and 6000ms must equal RECORDING_CARD_MS (a literal: Tailwind scans class strings). The store's timer removes the card, never this animation. */}
       <div

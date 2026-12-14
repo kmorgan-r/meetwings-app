@@ -340,6 +340,13 @@ describe("meeting card store", () => {
     expect(cardHeight(null, true)).toBe(0);
   });
 
+  it("the full recording card has no Stop row: 48 plain, 100 with an event", () => {
+    const id = start();
+    expect(cardHeight(getMeetingCard(), false)).toBe(48);
+    setCardEvent(id, event("Weekly sync"));
+    expect(cardHeight(getMeetingCard(), false)).toBe(100);
+  });
+
   it("stopActiveRecording calls the registered stop once", () => {
     const stop = vi.fn();
     autoRecordingStarted({ app: "Google Meet", gated: true, stop }, 0);

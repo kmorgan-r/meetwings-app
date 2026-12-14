@@ -101,16 +101,18 @@ afterEach(() => {
 });
 
 describe("MeetingCard", () => {
-  it("the recording card shows app, timer and Stop", () => {
-    const stop = vi.fn();
-    render(<Harness />);
-    run(() => void start(stop));
-    expect(screen.getByText("Google Meet · recording started")).toBeTruthy();
-    expect(screen.getByTestId("meeting-card-timer").textContent).toBe("00:00");
-    tick(4000);
-    expect(screen.getByTestId("meeting-card-timer").textContent).toBe("00:04");
-    fireEvent.click(screen.getByRole("button", { name: /Stop/ }));
-    expect(stop).toHaveBeenCalledTimes(1);
+  it("the recording card shows app and the shared clock, with no Stop", () => {
+    for (const compact of [false, true]) {
+      const { unmount } = render(<Harness compact={compact} />);
+      run(() => void start());
+      expect(screen.getByText(compact ? "Google Meet" : "Google Meet · recording started")).toBeTruthy();
+      expect(screen.getByTestId("meeting-card-timer").textContent).toBe("0:00");
+      tick(3000);
+      expect(screen.getByTestId("meeting-card-timer").textContent).toBe("0:03");
+      expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
+      unmount();
+      resetMeetingCardsForTests();
+    }
   });
 
   it("the recording card fills in the event", () => {
@@ -135,7 +137,6 @@ describe("MeetingCard", () => {
     run(() => void start());
     expect(screen.queryByTestId("meeting-card-title")).toBeNull();
     expect(screen.queryByTestId("meeting-card-people")).toBeNull();
-    expect(screen.getByRole("button", { name: /Stop/ })).toBeTruthy();
     expect(screen.getByTestId("meeting-card").style.height).toBe(`${cardHeight(getMeetingCard(), false)}px`);
   });
 
@@ -177,7 +178,7 @@ describe("MeetingCard", () => {
     const root = screen.getByTestId("meeting-card");
     expect(root.textContent).toContain("REC");
     expect(root.textContent).toContain("Sync");
-    expect(root.textContent).toContain("00:00");
+    expect(root.textContent).toContain("0:00");
     expect(screen.getByTestId("meeting-card-people").textContent).toBe(
       "with Ada Kay, Jo Smith, Max Reed +2",
     );
@@ -199,22 +200,11 @@ describe("MeetingCard", () => {
     expect(root.style.height).toBe("48px");
   });
 
-  it("the full recording card puts Stop on its own bottom row", () => {
-    render(<Harness />);
-    run(() => setCardEvent(start(), event("Weekly IC sync")));
-    const stop = screen.getByRole("button", { name: "Stop" });
-    const when = screen.getByTestId("meeting-card-people");
-    expect(stop.parentElement).not.toBe(when.parentElement?.parentElement);
-    expect(stop.parentElement?.contains(when)).toBe(false);
-    expect(stop.parentElement?.className).toContain("justify-end");
-  });
-
   it("glyphs are aria-hidden, and only static text is a live region", () => {
     const hidden = (g: string) => screen.getByText(g).getAttribute("aria-hidden");
     render(<Harness />);
     run(() => void start());
     expect(hidden("◉")).toBe("true");
-    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
     // Red card: the root is not a live region; the timer sits outside the one that exists.
     expect(screen.getByTestId("meeting-card").getAttribute("role")).toBeNull();
     const region = screen.getByRole("status");

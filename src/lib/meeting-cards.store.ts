@@ -288,10 +288,10 @@ export function cardHeight(c: MeetingCardState, compact: boolean): number {
   switch (c.kind) {
     case "recording":
       // Compact is the title row, plus a people line when there are other
-      // guests. Full with an event adds divider, title, time row and a separate
-      // Stop row (spec 6.6).
+      // guests. Full with an event adds divider, title and time row. The capsule's
+      // Stop is the only Stop, so the card has no button row.
       if (compact) return c.event && c.event.names.length > 0 ? 64 : 48;
-      return c.event ? 124 : 72;
+      return c.event ? 100 : 48;
     case "ended":
       return compact ? 48 : 64;
     case "amber":

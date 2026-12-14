@@ -21,6 +21,7 @@ const k = vi.hoisted(() => ({
   toggleRecording: vi.fn(),
   setEnableVAD: vi.fn(),
   responseInit: "",
+  card: null as unknown,
   autoRecord: null as null | { setEnableVAD: (v: boolean) => void },
   eventHandlers: new Map<string, () => void>(),
   focusHandlers: [] as ((e: { payload: boolean }) => void)[],
@@ -71,7 +72,7 @@ vi.mock("@/hooks", async (importOriginal) => {
     useSetupStatus: () => k.setup,
     useMeetingDetection: noop,
     useTeamSync: noop,
-    useMeetingCardHost: () => null,
+    useMeetingCardHost: () => k.card,
     useAutoRecordOffer: noop,
     usePillRecordAction: noop,
     useQuickActions: () => ({}),
@@ -245,6 +246,7 @@ beforeEach(async () => {
   k.sttProvider = "whisper";
   k.enableVadInitial = false;
   k.responseInit = "";
+  k.card = null;
   k.mic.mounts = 0;
   k.mic.unmounts = 0;
   k.autoRecord = null;
@@ -292,6 +294,15 @@ describe("capsule states", () => {
     expect(screen.getByRole("button", { name: "Stop recording" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Start recording" })).toBeNull();
     expect(container.querySelector(".lucide-mic, .lucide-mic-off")).toBeNull();
+  });
+
+  it("a recording card adds no second Stop", async () => {
+    k.enableVadInitial = true;
+    setManualStartedAt(Date.now() - 65_000);
+    k.card = { kind: "recording", recordingId: 1, app: "google-meet", startedAt: Date.now(), event: null };
+    await renderPage();
+    expect(screen.getByTestId("meeting-card")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /Stop/ })).toHaveLength(1);
   });
 
   it("log hold: strip and Record are both visible", async () => {
