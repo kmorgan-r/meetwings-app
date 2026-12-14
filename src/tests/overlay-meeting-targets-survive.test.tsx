@@ -268,7 +268,11 @@ const mockEverything = () => {
     applyAIConversationTitle: vi.fn(async () => {}),
   }));
   vi.doMock("@tauri-apps/api/webviewWindow", () => ({
-    getCurrentWebviewWindow: () => ({ label: "main", setFocus: vi.fn(async () => {}) }),
+    getCurrentWebviewWindow: () => ({
+      label: "main",
+      setFocus: vi.fn(async () => {}),
+      onFocusChanged: async () => () => {},
+    }),
   }));
   vi.doMock("@/hooks/useWindow", async (orig) => ({
     ...(await orig<Record<string, unknown>>()),
@@ -354,7 +358,13 @@ const mockEverything = () => {
     const { useOdooTarget } = await import("@/hooks/useOdooTarget");
     const { useMeetingAutoRecord } = await import("@/hooks/useMeetingAutoRecord");
     const { usePillRecordAction } = await import("@/hooks/usePillRecordAction");
+    const { useToolbarLifecycle, IDLE_LIFECYCLE_INPUT } = await import("@/hooks/useToolbarLifecycle");
+    const { closeToolbar, resizeWindow } = await import("@/hooks/useWindow");
     return {
+      useToolbarLifecycle,
+      IDLE_LIFECYCLE_INPUT,
+      closeToolbar,
+      resizeWindow,
       useApp: () => ({ isHidden: false, systemAudio: knobs.systemAudio }),
       useMeetingCardHost: () => null,
       useAutoRecordOffer: () => {},
@@ -392,9 +402,6 @@ const mockEverything = () => {
   });
   vi.doMock("@/pages/app/components", async (orig) => ({
     ...(await orig<Record<string, unknown>>()),
-    SystemAudio: () => null,
-    AudioVisualizer: () => null,
-    StatusIndicator: () => null,
   }));
   vi.doMock("@/pages/app/components/completion/Audio", () => ({ Audio: () => null }));
   vi.doMock("@/pages/app/components/completion/Screenshot", () => ({ Screenshot: () => null }));
@@ -690,7 +697,7 @@ describe("issue #72: targets across a minimize/restore cycle during a meeting", 
     await expectTargetsSurvived(mark);
   });
 
-  it("4. calendar proposal present, ContactPicker OPEN across the cycle, 2 targets added by hand", async () => {
+  it("4. calendar proposal present, ContactPicker open at minimise (it closes with the toolbar), 2 targets added by hand", async () => {
     knobs.calendar = {
       present: true,
       state: {
@@ -715,7 +722,8 @@ describe("issue #72: targets across a minimize/restore cycle during a meeting", 
 
     const mark = targetLines().length;
     await minimizeThenRestore();
-    expect(screen.getByText("Logging to (2)")).toBeInTheDocument();
+    // Minimising closes the toolbar and with it the picker popover; the targets are the point.
+    expect(screen.queryByText("Logging to (2)")).toBeNull();
     await expectTargetsSurvived(mark);
   });
 
@@ -793,7 +801,8 @@ describe("issue #72: targets across a minimize/restore cycle during a meeting", 
       expect(screen.queryByTitle("Hide panel")).toBeNull();
 
       // Clicking the input does.
-      // The Ask box is an icon until clicked; the icon brings the panel back.
+      // The restore left a closed capsule: open the toolbar, then the Ask icon brings the panel back.
+      await user.click(screen.getByRole("button", { name: "More tools" }));
       await user.click(screen.getByRole("button", { name: "Ask" }));
       await screen.findByTitle("Hide panel");
       // The expanded box hides the picker; blur it and let the box fold back.

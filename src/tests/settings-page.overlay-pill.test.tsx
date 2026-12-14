@@ -194,10 +194,11 @@ describe("main window listens for overlay-pill-style-changed", () => {
       WingIcon: () => null,
     }));
     vi.doMock("@/pages/app/components", () => ({
-      SystemAudio: () => null,
       Completion: () => null,
-      AudioVisualizer: () => null,
-      StatusIndicator: () => null,
+      RecordSlot: () => null,
+      StopButton: () => null,
+      ToolbarToggle: () => null,
+      RecordingClock: () => null,
       MinimizedPill: () => null,
     }));
     vi.doMock("@/hooks", () => ({
@@ -212,13 +213,17 @@ describe("main window listens for overlay-pill-style-changed", () => {
       useTeamSync: () => {},
       useMeetingCardHost: () => null,
       useAutoRecordOffer: () => {},
+      useToolbarLifecycle: () => ({ escStep: () => {} }),
+      IDLE_LIFECYCLE_INPUT: {},
+      closeToolbar: vi.fn(),
+      resizeWindow: vi.fn(async () => {}),
     }));
     vi.doMock("react-error-boundary", () => ({
       ErrorBoundary: ({ children }: any) => <>{children}</>,
     }));
     vi.doMock("lucide-react", () => ({
-      AlertCircle: () => null,
       Minimize2: () => null,
+      Settings: () => null,
     }));
 
     const { setMinimized } = await import("@/lib/overlay-minimize.store");

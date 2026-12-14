@@ -2717,6 +2717,7 @@ export const useCompletion = () => {
     setKeepEngaged,
     setMeetingPanelHidden,
     recording: meetingCaptureActive,
+    toggleRecording,
     meetingTranscriptHidden,
     setMeetingTranscriptHidden,
     // Meeting Assist Mode

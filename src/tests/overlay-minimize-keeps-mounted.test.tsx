@@ -211,9 +211,6 @@ const mockEverything = () => {
     const actual = await importOriginal<Record<string, unknown>>();
     return {
       ...actual,
-      SystemAudio: () => null,
-      AudioVisualizer: () => null,
-      StatusIndicator: () => null,
       MinimizedPill: () => <div data-testid="minimized-pill-stub" />,
     };
   });
@@ -235,9 +232,16 @@ const mockEverything = () => {
   vi.doMock("react-error-boundary", () => ({
     ErrorBoundary: ({ children }: any) => <>{children}</>,
   }));
-  vi.doMock("lucide-react", () => ({
-    AlertCircle: () => null,
+  vi.doMock("lucide-react", async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
     Minimize2: () => null,
+    Settings: () => null,
+  }));
+  vi.doMock("@tauri-apps/api/webviewWindow", () => ({
+    getCurrentWebviewWindow: () => ({
+      setFocus: async () => {},
+      onFocusChanged: async () => () => {},
+    }),
   }));
 };
 
@@ -280,7 +284,8 @@ describe("minimize keeps the overlay mounted (hide, do not swap)", () => {
     expect(completionMountSpy).toHaveBeenCalledTimes(1);
     expect(getPillData().segmentCount).toBe(2);
     expect(getPillData().lastLine).toBe("second segment");
-    expect(getPillData().status).toBe("capturing");
+    // Status is no longer derived from system audio (the headphones capture is gone).
+    expect(getPillData().status).toBe("idle");
 
     // Minimize: the Card hides, the pill renders, Completion STAYS mounted.
     setMinimized(true);

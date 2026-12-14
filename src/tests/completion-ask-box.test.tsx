@@ -1,10 +1,13 @@
-import { StrictMode } from "react";
+import { StrictMode, type ReactNode } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ASK_COLLAPSE_DEBOUNCE_MS,
   Input,
 } from "@/pages/app/components/completion/Input";
+import { resetOverlayCapsuleForTests, setFileDialogOpen } from "@/lib/overlay-capsule.store";
+import { Files } from "@/pages/app/components/completion/Files";
+import { Screenshot } from "@/pages/app/components/completion/Screenshot";
 
 vi.mock("@/contexts", () => ({ useApp: () => ({ sttTranslationEnabled: false }) }));
 vi.mock("@/pages/app/components/completion/MessageHistory", () => ({
@@ -49,6 +52,7 @@ function makeProps(overrides: Record<string, unknown> = {}) {
     askExpanded: true,
     onAskExpand: vi.fn(),
     onAskCollapse: vi.fn(),
+    onEscapeStep: vi.fn(),
     isHidden: false,
     keepEngaged: false,
     setKeepEngaged: vi.fn(),
@@ -183,6 +187,76 @@ describe("the Ask box fold", () => {
   });
 });
 
+describe("Ask tools inside the field", () => {
+  const sleep = (ms: number) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
+  const toolProps = (o: Record<string, unknown> = {}) => ({
+    screenshotConfiguration: { enabled: true, mode: "manual" },
+    attachedFiles: [],
+    captureScreenshot: vi.fn(),
+    handleFileSelect: vi.fn(),
+    removeFile: vi.fn(),
+    onRemoveAllFiles: vi.fn(),
+    setIsFilesPopoverOpen: vi.fn(),
+    ...o,
+  });
+  function renderWithTools(overrides: Record<string, unknown> = {}) {
+    const tools = toolProps(overrides);
+    const props = makeProps(overrides);
+    const askTools = (
+      <>
+        <Screenshot {...asInputProps({ ...props, ...tools })} />
+        <Files {...asInputProps({ ...props, ...tools })} />
+      </>
+    );
+    const utils = render(<Input {...asInputProps({ ...props, askTools })} />);
+    return { props, tools, ...utils };
+  }
+  const field = () => screen.getByPlaceholderText("Ask me anything...").parentElement!.parentElement!;
+
+  beforeEach(() => resetOverlayCapsuleForTests());
+
+  it("renders the screenshot and attach buttons inside the expanded field", () => {
+    renderWithTools();
+    expect(field().contains(screen.getByTitle("Attach images"))).toBe(true);
+    expect(field().contains(screen.getByTitle(/^Screenshot mode/))).toBe(true);
+  });
+
+  it("clicking a tool does not fold Ask (focus stays within the field)", async () => {
+    const { props } = renderWithTools();
+    const shot = screen.getByTitle(/^Screenshot mode/);
+    act(() => shot.focus());
+    await sleep(ASK_COLLAPSE_DEBOUNCE_MS * 1.5);
+    expect(props.onAskCollapse).not.toHaveBeenCalled();
+  });
+
+  it("does not fold while a screenshot is loading", async () => {
+    const { props } = renderWithTools({ isScreenshotLoading: true });
+    act(() => (screen.getByPlaceholderText("Ask me anything...") as HTMLInputElement).blur());
+    await sleep(ASK_COLLAPSE_DEBOUNCE_MS * 1.5);
+    expect(props.onAskCollapse).not.toHaveBeenCalled();
+  });
+
+  it("attach with no files: a blurred window with the file dialog open keeps Ask and the same file input", async () => {
+    const { props, container } = renderWithTools();
+    const fileInput = container.querySelector('input[type="file"]');
+    fireEvent.click(screen.getByTitle("Attach images"));
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await sleep(ASK_COLLAPSE_DEBOUNCE_MS * 1.5);
+    expect(props.onAskCollapse).not.toHaveBeenCalled();
+    expect(container.querySelector('input[type="file"]')).toBe(fileInput);
+  });
+
+  it("folds once the file dialog is over", async () => {
+    const { props } = renderWithTools();
+    act(() => setFileDialogOpen(true));
+    act(() => (screen.getByPlaceholderText("Ask me anything...") as HTMLInputElement).blur());
+    await sleep(ASK_COLLAPSE_DEBOUNCE_MS * 1.5);
+    expect(props.onAskCollapse).not.toHaveBeenCalled();
+    act(() => setFileDialogOpen(false));
+    await waitFor(() => expect(props.onAskCollapse).toHaveBeenCalledTimes(1));
+  });
+});
+
 describe("<Completion /> and the Ask box fold", () => {
   beforeEach(() => vi.clearAllMocks());
 
@@ -198,6 +272,11 @@ describe("<Completion /> and the Ask box fold", () => {
     const inputProps: { current: any } = { current: null };
     const completion = {
       enableVAD: false,
+      recording: false,
+      toggleRecording: vi.fn(),
+      setMeetingPanelHidden: vi.fn(),
+      setMeetingTranscriptHidden: vi.fn(),
+      setMessageHistoryOpen: vi.fn(),
       setEnableVAD: vi.fn(),
       meetingAssistMode: true,
       meetingTranscript: [],
@@ -220,7 +299,15 @@ describe("<Completion /> and the Ask box fold", () => {
       return unlisten;
     });
     vi.doMock("@tauri-apps/api/event", () => ({ listen }));
-    vi.doMock("@/hooks", () => ({
+    vi.doMock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => {}) }));
+    vi.doMock("@tauri-apps/api/webviewWindow", () => ({
+      getCurrentWebviewWindow: () => ({
+        setFocus: async () => {},
+        onFocusChanged: async () => () => {},
+      }),
+    }));
+    vi.doMock("@/hooks", async (importOriginal) => ({
+      ...(await importOriginal<object>()),
       useCompletion: () => completion,
       useQuickActions: () => ({}),
       usePillRecordAction: vi.fn(),
@@ -275,9 +362,9 @@ describe("<Completion /> and the Ask box fold", () => {
       }));
     }
     vi.doMock("@/pages/app/components/completion/Input", () => ({
-      Input: (p: unknown) => {
+      Input: (p: { askExpanded: boolean; askTools: ReactNode }) => {
         inputProps.current = p;
-        return <div data-testid="Input" />;
+        return <div data-testid="Input">{p.askExpanded && p.askTools}</div>;
       },
     }));
 
@@ -296,10 +383,13 @@ describe("<Completion /> and the Ask box fold", () => {
     expect(has("ContactPicker") && has("Screenshot") && has("Files")).toBe(true);
   });
 
-  it("expanded renders none of them, keeps Audio", async () => {
+  it("expanded drops the picker, shows each tool once inside Input, keeps Audio", async () => {
     const { expand } = await renderCompletion();
     await expand();
-    expect(has("ContactPicker") || has("Screenshot") || has("Files")).toBe(false);
+    expect(has("ContactPicker")).toBe(false);
+    expect(screen.getAllByTestId("Screenshot")).toHaveLength(1);
+    expect(screen.getAllByTestId("Files")).toHaveLength(1);
+    expect(screen.getByTestId("Input").contains(screen.getByTestId("Files"))).toBe(true);
     expect(has("Audio")).toBe(true);
   });
 
@@ -327,12 +417,16 @@ describe("<Completion /> and the Ask box fold", () => {
     expect(inputProps.current.askExpanded).toBe(true);
   });
 
-  it("collapsing brings the buttons back", async () => {
-    const { expand, inputProps } = await renderCompletion();
+  it("collapsing brings the buttons back and leaves both popover flags false", async () => {
+    const { expand, inputProps, completion } = await renderCompletion();
     await expand();
+    completion.setIsContactPickerOpen.mockClear();
+    completion.setIsFilesPopoverOpen.mockClear();
     await act(async () => inputProps.current.onAskCollapse());
     expect(has("Screenshot")).toBe(true);
     expect(inputProps.current.askExpanded).toBe(false);
+    expect(completion.setIsContactPickerOpen).toHaveBeenLastCalledWith(false);
+    expect(completion.setIsFilesPopoverOpen).toHaveBeenLastCalledWith(false);
   });
 
   it("focus-text-input expands", async () => {
@@ -340,7 +434,7 @@ describe("<Completion /> and the Ask box fold", () => {
     expect(listen).toHaveBeenCalledWith("focus-text-input", expect.any(Function));
     await act(async () => fire()!());
     expect(inputProps.current.askExpanded).toBe(true);
-    expect(has("Screenshot")).toBe(false);
+    expect(screen.getAllByTestId("Screenshot")).toHaveLength(1);
   });
 
   it("the listener is removed on unmount", async () => {

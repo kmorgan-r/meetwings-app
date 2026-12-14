@@ -62,15 +62,20 @@ const mockEverything = () => {
       useTeamSync: () => {},
       useMeetingCardHost: real.useMeetingCardHost,
       useAutoRecordOffer: () => {},
+      useToolbarLifecycle: () => ({ escStep: () => {} }),
+      IDLE_LIFECYCLE_INPUT: {},
+      closeToolbar: vi.fn(),
+      resizeWindow: vi.fn(async () => {}),
     };
   });
   vi.doMock("@/pages/app/components", async () => {
     const { MeetingCard } = await import("@/pages/app/components/MeetingCard");
     return {
-      SystemAudio: () => null,
       Completion: () => null,
-      AudioVisualizer: () => null,
-      StatusIndicator: () => null,
+      RecordSlot: () => null,
+      StopButton: () => null,
+      ToolbarToggle: () => null,
+      RecordingClock: () => null,
       MinimizedPill: () => <div data-testid="minimized-pill-stub" />,
       MeetingCard,
     };
@@ -79,8 +84,8 @@ const mockEverything = () => {
     ErrorBoundary: ({ children }: any) => <>{children}</>,
   }));
   vi.doMock("lucide-react", () => ({
-    AlertCircle: () => null,
     Minimize2: () => null,
+    Settings: () => null,
   }));
 };
 
