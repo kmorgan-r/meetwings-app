@@ -146,6 +146,7 @@ export const MinimizedPill = ({ style }: { style: OverlayPillStyle }) => {
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
             )}
           >
+            {pillData.recording && style !== "icon-only" && <RecordingClock />}
             {pillData.recording ? (
               <Square
                 className={cn(
@@ -164,15 +165,7 @@ export const MinimizedPill = ({ style }: { style: OverlayPillStyle }) => {
                 )}
               />
             )}
-            {style !== "icon-only" &&
-              (pillData.recording ? (
-                <>
-                  <RecordingClock />
-                  <span>Stop</span>
-                </>
-              ) : (
-                "Record"
-              ))}
+            {style !== "icon-only" && (pillData.recording ? "Stop" : "Record")}
           </button>
         </>
       )}

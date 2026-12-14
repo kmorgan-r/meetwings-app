@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -16,6 +16,12 @@ vi.mock("@tauri-apps/api/core", () => ({
 // the stale-rect regression below asserts on exactly that invoke.
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({ label: "main" }),
+}));
+
+const appState = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
+vi.mock("@/contexts", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  useApp: () => appState.value,
 }));
 
 import { MeetingCard } from "@/pages/app/components/MeetingCard";
@@ -186,6 +192,14 @@ describe("MinimizedPill", () => {
       expect(dot().className).toContain("bg-red-500");
     });
 
+    it("dot stays grey while idle even with system audio capturing and an error", () => {
+      appState.value = { systemAudio: { capturing: true, error: "boom" } };
+      setPillActions({ toggleRecording: vi.fn() });
+      pill("status-count");
+      expect(dot().className).toContain("bg-gray-400");
+      expect(dot().className).not.toContain("bg-red-500");
+    });
+
     it.each(["status-count", "status-last-line"] as const)(
       "%s says Record idle, clock + Stop while recording",
       (style) => {
@@ -200,6 +214,13 @@ describe("MinimizedPill", () => {
         const stop = screen.getByRole("button", { name: "Stop recording" });
         expect(stop.getAttribute("title")).toBe("Stop recording");
         expect(stop.textContent).toBe("0:00Stop");
+        // Order: clock, then the square icon, then the word.
+        const clock = within(stop).getByTestId("recording-clock");
+        const icon = stop.querySelector("svg")!;
+        const word = Array.from(stop.childNodes).find((n) => n.textContent === "Stop")!;
+        const FOLLOWING = Node.DOCUMENT_POSITION_FOLLOWING;
+        expect(clock.compareDocumentPosition(icon) & FOLLOWING).toBeTruthy();
+        expect(icon.compareDocumentPosition(word) & FOLLOWING).toBeTruthy();
         vi.useRealTimers();
       }
     );
