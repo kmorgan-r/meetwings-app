@@ -7,7 +7,7 @@ import {
   setToolbarCloseHandler,
   subscribeToToolbarOpen,
 } from "@/lib/overlay-capsule.store";
-import { closeToolbar, useWindowFocus } from "./useWindow";
+import { closeToolbar, takeWindowDrag, useWindowFocus } from "./useWindow";
 
 export interface ToolbarLifecycleInput {
   askExpanded: boolean;
@@ -81,7 +81,7 @@ export function useToolbarLifecycle(i: ToolbarLifecycleInput): { escStep: () => 
 
   const onFocusLost = useCallback(() => {
     const c = ref.current;
-    if (!getToolbarOpen()) return;
+    if (takeWindowDrag() || !getToolbarOpen()) return;
     if (
       c.input !== "" ||
       c.isLoading ||
@@ -94,7 +94,10 @@ export function useToolbarLifecycle(i: ToolbarLifecycleInput): { escStep: () => 
       return;
     closeToolbar();
   }, []);
-  const onFocusGained = useCallback(() => setFileDialogOpen(false), []);
+  const onFocusGained = useCallback(() => {
+    setFileDialogOpen(false);
+    takeWindowDrag();
+  }, []);
   useWindowFocus({ onFocusLost, onFocusGained });
 
   // false -> true edge only: the first render has no previous edge.

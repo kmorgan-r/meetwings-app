@@ -425,6 +425,51 @@ describe("Stop wiring", () => {
   });
 });
 
+describe("drag handle", () => {
+  const blurWindow = () =>
+    act(async () => k.focusHandlers.forEach((cb) => cb({ payload: false })));
+  const pressHandle = (container: HTMLElement) =>
+    fireEvent.mouseDown(container.querySelector("[data-tauri-drag-region]")!, { buttons: 1 });
+
+  // Windows: the native drag takes focus from WebView2, which Tauri reports as a
+  // window blur. Closing there resized to 320 inside the OS move loop, which kept
+  // the 500 px rect: a closed capsule in a wide window.
+  it("the blur a drag causes leaves the toolbar open at 500", async () => {
+    const { container } = await renderPage();
+    await click(moreTools());
+    pressHandle(container);
+    await blurWindow();
+    expect(getToolbarOpen()).toBe(true);
+    expect(await lastSize()).toMatchObject({ width: 500 });
+  });
+
+  it("once the mouse is released and moves, a click-away closes again", async () => {
+    const { container } = await renderPage();
+    await click(moreTools());
+    pressHandle(container);
+    fireEvent.mouseMove(document.body, { buttons: 0 });
+    await blurWindow();
+    expect(getToolbarOpen()).toBe(false);
+    await waitFor(async () => expect(await lastSize()).toMatchObject({ width: 320 }));
+  });
+
+  it("only the drag's own blur is ignored", async () => {
+    const { container } = await renderPage();
+    await click(moreTools());
+    pressHandle(container);
+    await blurWindow();
+    await blurWindow();
+    expect(getToolbarOpen()).toBe(false);
+  });
+
+  it("the capsule text is not selectable", async () => {
+    await renderPage();
+    const record = screen.getByRole("button", { name: "Start recording" });
+    expect(record.closest(".select-none")).not.toBeNull();
+    expect(screen.getByTestId("contact-chip").closest(".select-none")).not.toBeNull();
+  });
+});
+
 describe("toolbar open and close", () => {
   it("More tools sizes the window to the bar and reveals the toolbar group", async () => {
     await renderPage();
