@@ -53,8 +53,11 @@ export const getShortcutsConfig = (): ShortcutsConfig => {
       const parsed = JSON.parse(stored);
       // Merge with defaults to ensure all default actions are present
       const defaults = getDefaultShortcutsConfig();
+      const bindings = { ...defaults.bindings, ...parsed.bindings };
+      // The system audio shortcut was removed; drop any binding saved before that.
+      delete bindings.system_audio;
       return {
-        bindings: { ...defaults.bindings, ...parsed.bindings },
+        bindings,
         customActions: parsed.customActions || [],
       };
     }
