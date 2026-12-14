@@ -24,6 +24,7 @@
 - Existing tests that assert the old structure are updated, not skipped (spec "Required tests").
 - Use theme tokens and existing Tailwind colours only; dark theme must keep working.
 - Commit messages carry no model names. End each with the session's `Co-Authored-By` and `Claude-Session` trailers.
+- `set_window_size` stays a synchronous `#[tauri::command] pub fn`, as `set_window_height` is today (`window.rs:241`). Sync commands run on the main thread one at a time, in invoke order, so the anchor's read-resize-read is never interleaved. `resizeWindow` keeps the `invoke` as its first `await`: the payload is computed from the flag at call time and invokes leave in call order. Do not make the command `async` and do not add an `await` before the invoke.
 - Test commands: `npx vitest run <file>` and `cd src-tauri && cargo test window::`. `npm run lint` and `npm run check:types` exist only if `npm pkg get scripts.lint` / `scripts.check:types` are not `{}`; otherwise use `npx tsc --noEmit`.
 
 ## Review Focus
@@ -31,7 +32,7 @@
 1. **Ctrl+Shift+I while minimised.** The user expects the pill to stay a pill, and the restored overlay to come back as a closed capsule. Test in Task 8 (`focus-text-input` while minimised changes neither the open flag nor `askExpanded`).
 2. **"›" clicked twice fast, or opened while already open.** The user expects the final window to match the final state, with no second open-edge reset. Test in Task 3 (`openToolbar(); openToolbar(); closeToolbar()` ends with one capsule-width invoke last and one listener call per real change).
 3. **A rebound or cleared `audio_recording` key.** The user expects the hover text to name their key, or no key when they cleared it. Test in Task 7.
-4. **A manual recording that auto-record later adopts, and a quiet restart of a dropped call.** The user expects the clock to keep the original start time. Test in Task 2.
+4. **A manual recording that auto-record later adopts, and a quiet restart of a dropped call.** The user expects the clock to keep the original start time. `getRecordingStartedAt()` is the earlier of the non-null auto and manual start times, which covers both. Test in Task 2.
 5. **A second monitor with a negative origin, capsule near its right edge.** The user expects open to stay on screen and close to return to the same x. Test in Task 1.
 
 ---
@@ -49,6 +50,8 @@
 - Produces: `const CAPSULE_WIDTH: f64 = 320.0;` and `const BAR_WIDTH: f64 = 500.0;` (BAR_WIDTH keeps its value; its comment now says "open toolbar width").
 - Produces: `pub struct OverlayAnchorState { pub remembered: Mutex<Option<RememberedAnchor>> }` with `Default`, and `#[derive(Clone, Copy, Debug, PartialEq)] struct RememberedAnchor { x_before: i32, pos_after: (i32, i32) }`.
 - Produces: pure helpers `fn remember_anchor(grew: bool, before: (i32, i32), after: (i32, i32)) -> Option<RememberedAnchor>` (Some only when `grew` and `after != before`) and `fn anchor_x_to_restore(remembered: Option<RememberedAnchor>, current: (i32, i32)) -> Option<i32>` (Some(x_before) only when `current == pos_after`).
+- Produces: `#[derive(Clone, Copy, Debug, PartialEq)] enum ResizeStep { Skip, Grow, Shrink, SameWidth }` and pure `fn resize_step(minimized: bool, current_width: f64, new_width: f64) -> ResizeStep`. Widths are logical px. `Skip` whenever `minimized`, whatever the widths (this is the minimised gate, moved out of the command so it is testable). Otherwise `SameWidth` when `(new_width - current_width).abs() < 1.0`, else `Grow` or `Shrink`.
+- Produces: pure `fn top_center_x(monitor_width: u32, window_width: u32) -> i32`, extracted from `position_window_top_center` (`window.rs:108-126`), which now calls it.
 
 - [ ] **Step 1: Update the three pinned tests and write the failing new ones**
 
@@ -66,9 +69,28 @@ fn same_height_different_width_is_not_same_size() {
 fn launch_width_is_the_capsule_width() {
     let conf: serde_json::Value =
         serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-    let main = conf["app"]["windows"].as_array().unwrap().iter()
-        .find(|w| w["label"] == "main").unwrap();
+    // The main window entry has no "label" key; Tauri defaults it to "main".
+    let main = &conf["app"]["windows"][0];
     assert_eq!(main["width"].as_f64().unwrap(), CAPSULE_WIDTH);
+}
+
+#[test]
+fn first_launch_centres_the_capsule() {
+    // 320 px window on a 1920 px primary monitor (scale 1).
+    assert_eq!(top_center_x(1920, 320), 800);
+}
+
+#[test]
+fn minimised_gate_skips_any_width_change() {
+    assert_eq!(resize_step(true, CAPSULE_WIDTH, BAR_WIDTH), ResizeStep::Skip);
+    assert_eq!(resize_step(true, BAR_WIDTH, CAPSULE_WIDTH), ResizeStep::Skip);
+}
+
+#[test]
+fn resize_step_follows_the_width() {
+    assert_eq!(resize_step(false, CAPSULE_WIDTH, BAR_WIDTH), ResizeStep::Grow);
+    assert_eq!(resize_step(false, BAR_WIDTH, CAPSULE_WIDTH), ResizeStep::Shrink);
+    assert_eq!(resize_step(false, BAR_WIDTH, BAR_WIDTH), ResizeStep::SameWidth);
 }
 
 #[test]
@@ -76,10 +98,12 @@ fn open_near_right_edge_then_close_restores_x() {
     // Negative-origin second monitor (Review Focus 5).
     let area = rect(-1920, 0, 1920, 1040);
     let before = (-340, 54); // capsule's right edge 20 px from the edge
-    let after = clamp_into_work_area(area, before.0, before.1, 500, 54);
+    let after = clamp_into_work_area(&area, before.0, before.1, 500, 54);
     assert_eq!(after, (-500, 54));
     let anchor = remember_anchor(true, before, after);
     assert_eq!(anchor_x_to_restore(anchor, after), Some(-340));
+    // The restored x is itself on screen at capsule width.
+    assert_eq!(clamp_into_work_area(&area, -340, 54, 320, 54), (-340, 54));
 }
 
 #[test]
@@ -96,17 +120,18 @@ fn no_anchor_when_the_clamp_did_not_move_or_the_window_shrank() {
 }
 ```
 
-`rect` is the existing test helper (window.rs:636). If `tauri.conf.json`'s window list sits under another key, adjust the JSON path, not the assertion.
+`rect` is the existing test helper (window.rs:636). `clamp_into_work_area` takes `&PhysicalRect` (window.rs:158-164). If `tauri.conf.json`'s window list sits under another key, adjust the JSON path, not the assertion.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `cd src-tauri && cargo test window::`
-Expected: FAIL — `CAPSULE_WIDTH`, `remember_anchor`, `anchor_x_to_restore` not found; the fallback tests fail on width.
+Expected: FAIL — `CAPSULE_WIDTH`, `remember_anchor`, `anchor_x_to_restore`, `resize_step`, `ResizeStep` and `top_center_x` not found; the fallback tests fail on width.
 
 - [ ] **Step 3: Implement**
 
-- Rename `set_window_height` to `set_window_size` and add `width: f64`. The minimised early return stays first. The same-size short-circuit uses `width`. `set_size(LogicalSize::new(width, height))`.
-- Around the resize: read `outer_position()` before, run `keep_window_on_screen`, read it after. Width grew (`width` > current logical width) → store `remember_anchor(true, before, after)` in `OverlayAnchorState`. Width shrank → take the stored anchor; if `anchor_x_to_restore(anchor, before)` is `Some(x)`, `set_position` to `(x, before.1)` and run `keep_window_on_screen` again; clear the anchor either way. Width unchanged → leave the anchor alone.
+- Rename `set_window_height` to `set_window_size` and add `width: f64`. Keep it a sync `pub fn` (Global Constraints). First compute `resize_step(minimized, current_logical_width, width)`, where `current_logical_width` is `inner_size().width as f64 / scale_factor()`; `Skip` returns `Ok(())` exactly where the inline minimised check returns today (`window.rs:254-261`). The same-size short-circuit uses `width`. `set_size(LogicalSize::new(width, height))`.
+- Around the resize: read `outer_position()` before, run `keep_window_on_screen`, read it after. `Grow` → store `remember_anchor(true, before, after)` in `OverlayAnchorState`. `Shrink` → take the stored anchor; if `anchor_x_to_restore(anchor, before)` is `Some(x)`, `set_position` to `(x, before.1)` and run `keep_window_on_screen` again; clear the anchor either way. `SameWidth` → leave the anchor alone.
+- `position_window_top_center` computes its x with `top_center_x(monitor_size.width, window_size.width)`.
 - `minimize_overlay` clears the anchor (spec: minimise forgets it).
 - `fallback_restore_rect` uses `CAPSULE_WIDTH`. Update its doc comment and the `OverlayMinimizeState` comment ("falls back to the CAPSULE_WIDTH x 54 capsule").
 - `tauri.conf.json` main window width → 320, so `position_window_top_center` (which reads `outer_size`) centres 320 px at launch.
@@ -141,12 +166,14 @@ git commit -m "feat(window): size the overlay by width and height; capsule launc
   - `getToolbarOpen(): boolean`, `setToolbarOpenFlag(v: boolean): void`, `subscribeToToolbarOpen(l: () => void): () => void`. Task 3's `openToolbar`/`closeToolbar` are the only callers of the setter outside tests.
   - `setToolbarCloseHandler(fn: (() => void) | null): void`, `runToolbarCloseHandler(): void` (calls the registered handler if any).
   - `getManualStartedAt(): number | null`, `setManualStartedAt(ms: number | null): void`.
-  - `getRecordingStartedAt(): number | null` — returns `getActiveAutoRecording()?.startedAt ?? getManualStartedAt()`, read live.
+  - `getRecordingStartedAt(): number | null` — the earlier of the non-null values of `getActiveAutoRecording()?.startedAt` and `getManualStartedAt()`, read live; `null` when both are null. The earlier value keeps a manual start that auto-record later adopts, and keeps the original auto start across a quiet restart (Review Focus 4).
+  - `subscribeToRecordingStart(l: () => void): () => void` — notifies on every `setManualStartedAt` change and on every `subscribeToMeetingCard` notification (from `meeting-cards.store`, which fires on `autoRecordingStarted` / `autoRecordingStopped`). Returns one unsubscribe that removes both.
+  - `subscribeToClockTick(l: () => void): () => void` and `getClockTick(): number` — one shared module-level `setInterval(1000)` that increments the tick and notifies. It starts with the first subscriber and is cleared when the last one leaves, so every clock on screen changes on the same tick.
   - `interface MicHealth { listening: boolean; errored: boolean; transcriptError: boolean }`, `getMicHealth(): MicHealth` (returns the stored reference), `setMicHealth(patch: Partial<MicHealth>): void` (stores a new object only when a field changes), `subscribeToMicHealth(l): () => void`.
-  - `getFileDialogOpen(): boolean`, `setFileDialogOpen(v: boolean): void`.
+  - `getFileDialogOpen(): boolean`, `setFileDialogOpen(v: boolean): void`, `subscribeToFileDialogOpen(l): () => void`.
   - `resetOverlayCapsuleForTests(): void`.
 - Produces, in `format-elapsed.ts`: `export function formatElapsed(startedAt: number, now: number): string`.
-- Produces, in `RecordingClock.tsx`: `export function RecordingClock({ className }: { className?: string }): JSX.Element | null` — reads `getRecordingStartedAt()` every 1 s on its own interval and renders `formatElapsed(start, Date.now())` in a `tabular-nums` span with `data-testid="recording-clock"`; renders `null` when there is no start time.
+- Produces, in `RecordingClock.tsx`: `export function RecordingClock({ className }: { className?: string }): JSX.Element | null` — reads the start with `useSyncExternalStore(subscribeToRecordingStart, getRecordingStartedAt)` and re-renders on `useSyncExternalStore(subscribeToClockTick, getClockTick)`. It renders `formatElapsed(start, Date.now())` in a `tabular-nums` span with `data-testid="recording-clock"`, and `null` when there is no start time. A start time set after mount shows at once, with no wait for a tick. The clock is still a leaf: the tick re-renders only the clock, never `Completion`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -166,9 +193,15 @@ expect(formatElapsed(T + 5_000, T)).toBe("0:00"); // future start clamps
 - `setToolbarOpenFlag(true)` twice notifies a subscriber once; `getToolbarOpen()` is true.
 - `setMicHealth({ listening: true })` returns a new snapshot; repeating it keeps the same reference (`Object.is`).
 - `runToolbarCloseHandler()` calls the registered handler; after `setToolbarCloseHandler(null)` it calls nothing.
-- `getRecordingStartedAt()`: with only `setManualStartedAt(1000)` it is 1000. After `autoRecordingStarted(...)` from `meeting-cards.store` at a later time it is the auto start. After a quiet restart (`autoRecordingStopped` then `autoRecordingStarted` inside the reuse window, as `meeting-cards.store.test.ts` does it) it is still the original auto start (Review Focus 4).
+- `getRecordingStartedAt()`: with only `setManualStartedAt(1000)` it is 1000. After `autoRecordingStarted(...)` from `meeting-cards.store` at a later time it is still 1000 (adoption keeps the manual start). With only an auto recording it is the auto start. After a quiet restart (`autoRecordingStopped` then `autoRecordingStarted` inside the reuse window, as `meeting-cards.store.test.ts` does it) and a later `setManualStartedAt(...)` from the restarted capture, it is still the original auto start (Review Focus 4). Both null → `null`.
+- `subscribeToRecordingStart`: a listener fires on `setManualStartedAt(5)` and on `autoRecordingStarted(...)`; after unsubscribe it fires on neither.
+- `subscribeToClockTick` (fake timers): two subscribers share one interval (`vi.getTimerCount()` is 1); after both unsubscribe it is 0.
 
-`recording-clock.test.tsx` (fake timers): with `setManualStartedAt(Date.now())`, the clock renders `0:00`, then `0:01` after `vi.advanceTimersByTime(1000)`. With no start time it renders nothing.
+`recording-clock.test.tsx` (fake timers):
+- With `setManualStartedAt(Date.now())`, the clock renders `0:00`, then `0:01` after `vi.advanceTimersByTime(1000)`. With no start time it renders nothing.
+- Rendered with no start, then `act(() => setManualStartedAt(Date.now()))` → `0:00` shows with no timer advance.
+- Two clocks mounted 400 ms apart show the same text after each `vi.advanceTimersByTime(1000)`.
+- `setManualStartedAt(null)` mid-run → the clock disappears.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
@@ -218,7 +251,10 @@ git commit -m "feat(overlay): capsule store, shared elapsed clock"
 - `closeToolbar()` calls the registered close handler before the flag reads false (the handler records `getToolbarOpen()`; expect `true`).
 - `openToolbar()` while `getMinimized()` → flag stays false, no invoke.
 
-`useWindow.minimize-gate.test.ts`: change the expected command to `set_window_size` and assert the payload carries `width`; the gate test also covers `openToolbar()` while minimised (no invoke).
+`useWindow.minimize-gate.test.ts`: change the expected command to `set_window_size` and assert the payload carries `width`; the gate test also covers `openToolbar()` while minimised (no invoke). The flag now defaults to closed, so:
+- `beforeEach` calls `resetOverlayCapsuleForTests()`.
+- The cases at `:43-47` (`resizeWindow(true)` → 600), `:98-110` (MutationObserver → `cardHeight(card, false)`) and `:114-119` (a popover still wins with 600) call `setToolbarOpenFlag(true)` first and expect `width: 500`.
+- Each of those three gains a closed twin that expects `{ width: 320, height: 54 }`, or `54 + 8 + cardHeight(card, true)` with the card.
 
 Focus leak test (in `useWindow.capsule-size.test.ts`): mock `onFocusChanged` to return a promise resolved after the hook unmounts; expect the resolved unlisten to be called once.
 
@@ -311,7 +347,7 @@ git commit -m "feat(shortcuts): drop the system audio shortcut; rename Record me
 
 - [ ] **Step 1: Write the failing tests**
 
-`useCompletion.capsule.test.tsx` (render the hook the way `useCompletion.meeting-assist.test.tsx` does):
+`useCompletion.capsule.test.tsx` renders the hook with `useCompletion.meeting-assist.test.tsx`'s non-window mocks, but does NOT mock `@/hooks/useWindow`: that file replaces the whole module with `{ useWindowResize }` (`useCompletion.meeting-assist.test.tsx:57-60`), which would leave `openToolbar` undefined and hide every `set_window_size` invoke. Mock only `invoke` (`@tauri-apps/api/core`) and `getCurrentWebviewWindow` (`@tauri-apps/api/webviewWindow`), and use the real `useWindow`. Tests:
 - Toolbar closed, meeting mode, transcript lines arrive → `isPopoverOpen` false and the last `set_window_size` is `{ width: 320, height: 54 }`.
 - Then `openToolbar()` → `isPopoverOpen` true and the last invoke is `{ width: 500, height: 600 }`; `closeToolbar()` → `{ width: 320, height: 54 }`.
 - Closed with `state.error` set or `keepEngaged` true → still `{ width: 320, ... }`.
@@ -319,14 +355,19 @@ git commit -m "feat(shortcuts): drop the system audio shortcut; rename Record me
 - `toggleRecording()` (manual, provider configured) while closed: `micOpen` flips but the window stays `{ width: 320, height: 54 }`; after an open and a close it is still 320 × 54.
 - `setIsContactPickerOpen(true)` while closed → `getToolbarOpen()` is true before the next render, and the resize after that render is `{ width: 500, height: 600 }`.
 - `submit("hi")` while closed → `getToolbarOpen()` true and `setFocus` called. A rejected request while the user has closed the toolbar again → it reopens.
+- The same "opens while closed" check for `captureScreenshot()`, `submitWithMeetingContext(...)`, and a `handleScreenshotSubmit` error (one test each), so every listed call site is pinned.
+- No speech provider (`meetwingsApiEnabled` false, `selectedSttProvider.provider` empty): `toggleRecording()` while idle → `enableVAD` stays false, `getManualStartedAt()` stays null, `getToolbarOpen()` true and `state.error` is "Configure speech provider first". With a provider, the same call starts capture. Stopping is never blocked.
+- Unmount while capturing → `getManualStartedAt()` is null.
 - Capture edge: `setEnableVAD(true)` in meeting mode → `getManualStartedAt()` is a number; `setEnableVAD(false)` → `null`.
 
-`useCompletion.meeting-assist.test.tsx`: tests that expect the panel to open on the first transcribed line now call `openToolbar()` first; add one test that it does not open while closed.
+`useCompletion.meeting-assist.test.tsx`: change its `vi.mock("@/hooks/useWindow", ...)` to `async (importOriginal) => ({ ...(await importOriginal()), useWindowResize: () => ({ resizeWindow }) })`, so `openToolbar`/`closeToolbar` stay real. Tests that expect the panel to open on the first transcribed line now call `openToolbar()` first; add one test that it does not open while closed.
 
 - [ ] **Step 2: Run to verify failure**
 
 Run: `npx vitest run src/tests/useCompletion.capsule.test.tsx src/tests/useCompletion.meeting-assist.test.tsx`
 Expected: FAIL.
+
+Step 4 also runs every test file the whole-module-mock grep (Step 3) touched.
 
 - [ ] **Step 3: Implement**
 - Read the flag in the hook: `const toolbarOpen = useSyncExternalStore(subscribeToToolbarOpen, getToolbarOpen)`.
@@ -335,6 +376,9 @@ Expected: FAIL.
 - Wrap the two setters with `useCallback` so their identities stay stable (they are effect deps in `completion/index.tsx`).
 - In the capture-edge effect (:1600-1644), set `setManualStartedAt(Date.now())` on the rising edge and `setManualStartedAt(null)` when capture stops. Do this before the async IIFE.
 - Call `openToolbar()` synchronously at the start of `submit` (:982), `submitWithMeetingContext` (:1176) and `captureScreenshot` (:2332), and at each user-request error site that sets `state.error`: :1120 and :1158 (`submit`), :1390 (`submitWithMeetingContext`), :2099 (`handleScreenshotSubmit`).
+- No-provider guard. The `audio_recording` shortcut reaches `toggleRecording` directly (`useCompletion.ts:2611`), past the disabled Record button, and the headless `Audio` no longer shows the "Speech Provider Configuration Required" popover (`Audio.tsx:147-206`). Read `meetwingsApiEnabled` and `selectedSttProvider` from `useApp()`. When `toggleRecording` would start capture and `!(meetwingsApiEnabled || selectedSttProvider.provider)` (the expression `usePillRecordAction.ts:17` documents), it does not flip `enableVAD`; it calls `openToolbar()` and sets `state.error` to "Configure speech provider first". The stop direction is unchanged. Keep the render-time `enableVAD` read.
+- Clear the manual start on unmount: a cleanup in the capture-edge effect's owner calls `setManualStartedAt(null)`.
+- Whole-module mocks. Grep `src/tests` for `vi.mock("@/hooks/useWindow"` and `vi.mock("@/hooks",`. Today's hits include `useCompletion.responded-model`, `summarize-current-conversation.slice`, `odoo-target-new-chat-entry-points`, `useSystemAudio.clip-channel`, `useSystemAudio.new-conversation`, `AutoSpeechVad.errored`, `AutoSpeechVad.session-reuse` and `overlay-minimize-picker-dismiss`. In each factory whose subject now imports `openToolbar`/`closeToolbar`, switch to an `importOriginal` spread or add `openToolbar: vi.fn(), closeToolbar: vi.fn()`. Run each touched file.
 
 - [ ] **Step 4: Run to verify pass** — Step 2 command, PASS.
 
@@ -357,13 +401,21 @@ git commit -m "feat(overlay): panels size the window only while the toolbar is o
 
 **Interfaces:**
 - Consumes: Task 2 `setMicHealth`.
-- Produces: `AutoSpeechVAD` renders `null` and publishes `{ listening: vad.listening, errored: Boolean(vad.errored) }` through `setMicHealth` in an effect, and `{ listening: false, errored: false }` on unmount. In meeting mode the `onSpeechEnd` catch also calls `setMicHealth({ transcriptError: true })`; a line that reaches `addMeetingTranscript` calls `setMicHealth({ transcriptError: false })`.
+- Produces: `AutoSpeechVAD` renders `null` and publishes `{ listening: vad.listening, errored: Boolean(vad.errored) }` through `setMicHealth` in an effect. On mount it publishes `transcriptError: false`, and on unmount `{ listening: false, errored: false, transcriptError: false }`, so a failure from one recording never shows at the start of the next.
+- Produces: in meeting mode `setMicHealth({ transcriptError: true })` on every failed segment:
+  - the `onSpeechEnd` catch (`AutoSpeechVad.tsx:189-195`);
+  - the no-provider and config-not-found early returns (`:112-134`), which already set `state.error`;
+  - the "resolved but unusable" branch (`:173-188`): `fetchSTT` resolves most provider failures, such as an expired key, so this is the common failure. `state.setState` stays uncalled there, as today.
+  A line that reaches `addMeetingTranscript` calls `setMicHealth({ transcriptError: false })`.
 - Produces: `Audio` renders `AutoSpeechVAD` (same props, same `key`) only when `canUseVoice && enableVAD`, and nothing else: no mic `Popover`, no fallback mic `Button`, no guest-audio `Users` button. `useMeetingAudio` and `useSpeakerDiarization` stay as they are.
 
 - [ ] **Step 1: Write the failing tests** in `AutoSpeechVad.headless.test.tsx` (mock `useMicVAD` as `AutoSpeechVad.errored.test.tsx` does):
 - Renders no `button` element.
 - `vad.listening: true` → `getMicHealth().listening` true; `vad.errored: "boom"` → `errored` true; unmount → both false.
 - Meeting mode, the STT call throws → `transcriptError` true, `state.error` is set as today, and `getToolbarOpen()` stays false; the next successful line → `transcriptError` false.
+- Meeting mode, `fetchSTT` resolves an unusable sentinel (e.g. `"Meetwings STT Error: 401"`) → `transcriptError` true, and `setState` is not called (keep the assertion at `AutoSpeechVad.errored.test.tsx:136-153`).
+- Transcript error, unmount, remount → `transcriptError` false.
+- `Audio` with `enableVAD` false → the mocked `useMicVAD` is never called (it is `startOnLoad: true`, `AutoSpeechVad.tsx:100`, so a stray mount would open the mic); with `canUseVoice && enableVAD` it is called once.
 - `Audio` with `canUseVoice` true and `enableVAD` false renders no button; with `meetingAssistMode && enableVAD` it renders no element with title "Listening for guest audio".
 
 - [ ] **Step 2: Run to verify failure**
@@ -463,8 +515,8 @@ export function useToolbarLifecycle(i: ToolbarLifecycleInput): { escStep: () => 
 Behaviour:
 - **Latest values in a ref.** Every handler below reads the latest input from a ref, so no listener re-subscribes on a keystroke or token.
 - **Close handler.** Registered with `setToolbarCloseHandler` on mount, cleared on unmount. It sets the picker and files flags to false and `messageHistoryOpen` to false. It collapses Ask only when `askExpanded && input === "" && !isLoading`.
-- **`escStep()`.** When `askExpanded`, it calls `collapseAsk()`; otherwise, when the toolbar is open, it calls `closeToolbar()`.
-- **Window `keydown` Escape (bubble phase).** Ignore the event when `defaultPrevented`, or when `isContactPickerOpen`, `isFilesPopoverOpen` or `messageHistoryOpen` is set. Otherwise call `escStep()`.
+- **`escStep()`.** Returns at once when `!getToolbarOpen()`: a closed toolbar keeps a hidden expanded Ask as it was. Otherwise, when `askExpanded`, it calls `collapseAsk()`; else it calls `closeToolbar()`.
+- **Window `keydown` Escape (bubble phase).** Ignore the event when the toolbar is closed, when `defaultPrevented`, or when `isContactPickerOpen`, `isFilesPopoverOpen` or `messageHistoryOpen` is set. Otherwise call `escStep()`.
 - **`useWindowFocus.onFocusLost`.** A stable callback. It calls `closeToolbar()` only when the toolbar is open and none of these hold:
   - `input !== ""`;
   - `isLoading`;
@@ -475,7 +527,8 @@ Behaviour:
   - `isFilesPopoverOpen`.
 - **`onFocusGained`.** Calls `setFileDialogOpen(false)`.
 - **Open edge.** A `useLayoutEffect` keyed on the store flag runs on the false→true edge. It calls `setMeetingPanelHidden(false)`, and `setMeetingTranscriptHidden(false)` only when `recording`.
-- **`Files.tsx`.** Calls `setFileDialogOpen(true)` right before each `fileInputRef.current?.click()`. It calls `setFileDialogOpen(false)` in the input's `change` handler and in a `cancel` listener on the input.
+- **`Files.tsx`.** Calls `setFileDialogOpen(true)` right before each `fileInputRef.current?.click()` (both sites, `Files.tsx:24` and `:38`). It calls `setFileDialogOpen(false)` in the input's `change` handler and in a `cancel` listener on the input.
+- **Setup incomplete.** `Completion` is not mounted then (`src/pages/app/index.tsx:204-230`), but "›" still opens the toolbar. Export `IDLE_LIFECYCLE_INPUT: ToolbarLifecycleInput` from `useToolbarLifecycle.ts`: `askExpanded` false, empty input, every flag false, every callback a no-op. Task 9 mounts it in the setup-incomplete branch, so Esc and click-away close the toolbar there too. Only one lifecycle is mounted at a time.
 
 - [ ] **Step 1: Write the failing tests** in `useToolbarLifecycle.test.tsx` (render the hook with a mutable props object; mock `onFocusChanged` to capture the handler):
 
@@ -484,12 +537,18 @@ Esc:
 - Esc again (Ask collapsed) → the toolbar closes.
 - Esc with `isContactPickerOpen` true → nothing.
 - Esc whose event was `preventDefault()`ed → nothing.
+- Esc with `isFilesPopoverOpen` true → nothing; with `messageHistoryOpen` true → nothing.
+- Toolbar closed with Ask expanded (a held draft): Esc and a direct `escStep()` → `collapseAsk` not called.
 - `escStep()` called directly (the panel's path) → the same one-layer behaviour.
 
 Focus loss:
 - Blur with each hold set in turn → the toolbar stays open: input "draft", `isLoading`, `isScreenshotLoading`, `setFileDialogOpen(true)`, `messageHistoryOpen`, picker, files.
 - Blur with only `recording` and transcript lines → it closes.
 - Rerendering with new `input` values does not call `onFocusChanged` again (no re-subscribe).
+- `setFileDialogOpen(true)`, then a focus-gained event → `getFileDialogOpen()` false.
+- With `IDLE_LIFECYCLE_INPUT`: open, Esc → closed; open, blur → closed.
+
+File dialog (`Files.tsx`, in the same test file): with no files, clicking Attach → `getFileDialogOpen()` true; a `change` on the hidden input → false; again true, then a `cancel` event → false. With files, "Add more" (`Files.tsx:24`) → true.
 
 Close handler:
 - `closeToolbar()` with picker, files and message history set → all three setters receive `false`.
@@ -523,6 +582,7 @@ git commit -m "feat(overlay): toolbar closes on Esc and click-away, one layer at
 - Modify: `src/pages/app/index.tsx`
 - Modify: `src/pages/app/components/completion/index.tsx`
 - Modify: `src/pages/app/components/completion/Input.tsx`
+- Modify: `src/hooks/useSystemAudio.ts` (drop `resizeWindow(shouldOpenPopover)` at :737)
 - Modify: `src/tests/completion-ask-box.test.tsx`, `src/tests/hidden-and-minimized.test.tsx`, `src/tests/overlay-minimize-keeps-mounted.test.tsx`, `src/tests/overlay-minimize-picker-dismiss.test.tsx`, `src/tests/overlay-minimize-rehydrate.test.tsx`
 - Test: `src/tests/overlay-capsule.test.tsx`
 
@@ -533,8 +593,9 @@ git commit -m "feat(overlay): toolbar closes on Esc and click-away, one layer at
 **Page (`index.tsx`):**
 - **Read the flag.** `const toolbarOpen = useSyncExternalStore(subscribeToToolbarOpen, getToolbarOpen)`.
 - **Remove.** `SystemAudio`, the `AudioVisualizer`/`StatusIndicator` branch (:235-254) and the WingIcon settings button (:269-276). Remove the now-unused imports.
+- **`useSystemAudio` stays mounted without its UI.** Its popover effect still calls `resizeWindow(shouldOpenPopover)` (`useSystemAudio.ts:736-737`), which would grow an open toolbar to 600 px with nothing in it. Delete that call; keep `setIsPopoverOpen`. Drop the `useWindowResize` import if it becomes unused.
 - **Settings button.** A lucide `Settings` icon button, `title="Open Settings"`, `aria-label="Open settings"`.
-- **Setup incomplete.** Render `[RecordSlot disabled]` · `[Open setup]` · `[ToolbarToggle]`.
+- **Setup incomplete.** Render `[RecordSlot disabled]` · `[Open setup]` · `[ToolbarToggle]`, plus `<SetupToolbarLifecycle />`, a component local to `index.tsx`: `function SetupToolbarLifecycle() { useToolbarLifecycle(IDLE_LIFECYCLE_INPUT); return null; }` (Task 8). It renders only in this branch, so it never runs beside `Completion`'s lifecycle.
   - `disabledReason` is today's "Configure & verify …" string, selected exactly as at :212-218.
   - The setup row's long text block goes. "Open Setup" stays a `size="sm"` outline button.
 - **Setup complete.** `Completion` renders the capsule slots and the toolbar-only slots (below). The page then renders the settings button, `Updater`, `DragButton` and Minimize.
@@ -544,7 +605,7 @@ git commit -m "feat(overlay): toolbar closes on Esc and click-away, one layer at
 - **Card.** `<MeetingCard card={card} compact={!toolbarOpen} />`.
 
 **`Completion` (`completion/index.tsx`):**
-- **Close and collapse.** `collapseAsk` clears the picker and files flags first, then `setAskExpanded(false)`. Call `useToolbarLifecycle({...})` and pass `escStep` to `Input` as `onEscapeStep`.
+- **Close and collapse.** `collapseAsk` clears the picker and files flags first, then `setAskExpanded(false)`. Call `useToolbarLifecycle({...})` and pass `escStep` to `Input` as `onEscapeStep`. Its unmount (setup becoming incomplete while open) clears the close handler; the page's `SetupToolbarLifecycle` takes over in the same commit.
 - **`focus-text-input` listener.**
   - Returns at once when `getMinimized()` (Review Focus 1).
   - Otherwise calls `openToolbar()` and then `expandAskRef.current()`.
@@ -560,7 +621,17 @@ git commit -m "feat(overlay): toolbar closes on Esc and click-away, one layer at
 - **Ask tools.** While `askExpanded`, `askTools` is `<><Screenshot {...completion} /><Files {...completion} /></>`. Each component appears once in the tree at a time.
 - **Width.** The capsule's contact chip truncates (`min-w-0`) so the four capsule slots fit in 320 px. When Ask is expanded, the contact chip is gone and `Input` is `flex-1`.
 
-- [ ] **Step 1: Write the failing tests** in `overlay-capsule.test.tsx`. Render the page with the mocks `hidden-and-minimized.test.tsx` uses. One test per state:
+- [ ] **Step 1: Write the failing tests** in `overlay-capsule.test.tsx`.
+
+Mocks. `hidden-and-minimized.test.tsx` stubs `Completion` (`:50`), mocks `lucide-react` with two icons (`:58-61`) and mocks `@/pages/app/components` (`:48-54`) and `@/hooks` (`:65-77`), so none of the capsule renders there. This test instead:
+- renders the real page and the real `Completion`, `Input`, `Audio` and capsule controls;
+- uses the real `lucide-react`;
+- mocks `useCompletion` and `useApp` with return objects built from the fields `Completion` and the page read;
+- mocks Tauri (`invoke`, `listen`, `getCurrentWebviewWindow`, `onFocusChanged`), `useMicVAD`, and the heavy leaves `hidden-and-minimized` also stubs (`Updater`, the meeting-card hosts).
+
+The existing page tests (`hidden-and-minimized`, `overlay-minimize-*`) keep their stubs but their factories gain what the new page imports: `RecordSlot`, `StopButton`, `ToolbarToggle` and `RecordingClock` in the components mock, `Settings` in the `lucide-react` mock, and `closeToolbar`, `useToolbarLifecycle` and `IDLE_LIFECYCLE_INPUT` in the `@/hooks` mock. Prefer an `importOriginal` spread where the factory allows it.
+
+One test per state:
 
 Per-state tests:
 - **Setup incomplete.** Record is disabled with the setup title, and "Open setup" is visible.
@@ -569,12 +640,20 @@ Per-state tests:
 - **Log hold.** The strip and Record are both visible.
 - **Log hold with a new recording.** The strip, clock and Stop are all visible.
 - **Ask open via `focus-text-input`.** `getToolbarOpen()` is true, the input is focused, and the screenshot and attach buttons are descendants of the Ask field's container.
+- **Setup incomplete, opened.** "More tools" → open; Esc → closed. Open again; a focus-lost event → closed.
 
 Global absences, in every state:
 - No element with title "Start system audio capture".
 - No guest-audio button.
 - No WingIcon settings button.
-- Exactly one "Stop recording" in the document, with a recording card showing.
+- Exactly one attach button and one screenshot button in the document.
+
+Mounting (a counter on the mocked `useMicVAD`):
+- `enableVAD` false → zero calls in every state.
+- `enableVAD` true, then idle → open → Ask expanded → closed → open again → exactly one mount across the whole run.
+
+Esc through the answer:
+- Toolbar open, Ask expanded, a response showing in the answer popover. One Esc → Ask collapses and the toolbar stays open. A second Esc → the toolbar closes.
 
 Stop wiring:
 - Stop calls `toggleRecording` for a manual recording.
@@ -595,6 +674,7 @@ Minimise and reload:
 - A click on either does not fold Ask (focus-within).
 - Ask does not fold while `isScreenshotLoading`.
 - `collapseAsk` leaves both popover flags false.
+- Attach from inside the field with no files: blur the window and advance 300 ms while `getFileDialogOpen()` is true → Ask stays expanded and the hidden file input is the same element as before.
 
 The `hidden-and-minimized` / `overlay-minimize-*` tests: update selectors that found the WingIcon, the mic or headphones button, or expected 500 px after a restore.
 
@@ -607,6 +687,7 @@ Expected: FAIL.
 
 In `Input.tsx`, the auto-collapse effect (:85-111):
 - Add `isScreenshotLoading` to the guards and deps.
+- Add `fileDialogOpen = useSyncExternalStore(subscribeToFileDialogOpen, getFileDialogOpen)` to the guards and deps. The file dialog blurs the window; without this guard the empty Ask folds after 300 ms, `Files` moves from `askTools` to the toolbar group and remounts, and its detached `<input type=file>` never fires `onChange`.
 - Replace the input's `onFocus`/`onBlur` with handlers on the field container. `onBlur` sets `focused` false only when `relatedTarget` is outside the container.
 - The fire-time check becomes `!containerRef.current?.contains(document.activeElement)`.
 
@@ -618,7 +699,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/pages/app/index.tsx src/pages/app/components/completion/index.tsx src/pages/app/components/completion/Input.tsx src/tests/overlay-capsule.test.tsx src/tests/completion-ask-box.test.tsx src/tests/hidden-and-minimized.test.tsx src/tests/overlay-minimize-*.test.tsx
+git add src/pages/app/index.tsx src/pages/app/components/completion/index.tsx src/pages/app/components/completion/Input.tsx src/hooks/useSystemAudio.ts src/tests/overlay-capsule.test.tsx src/tests/completion-ask-box.test.tsx src/tests/hidden-and-minimized.test.tsx src/tests/overlay-minimize-*.test.tsx
 git commit -m "feat(overlay): capsule layout that opens into the toolbar"
 ```
 
@@ -629,7 +710,7 @@ git commit -m "feat(overlay): capsule layout that opens into the toolbar"
 **Files:**
 - Modify: `src/pages/app/components/MeetingCard.tsx`
 - Modify: `src/lib/meeting-cards.store.ts` (`cardHeight`, :282-303)
-- Modify: `src/tests/meeting-card.test.tsx`, `src/tests/meeting-card-window.test.tsx`, `src/tests/meeting-cards.store.test.ts`
+- Modify: `src/tests/meeting-card.test.tsx`, `src/tests/meeting-card-window.test.tsx`, `src/tests/meeting-cards.store.test.ts`, `src/tests/overlay-capsule.test.tsx`
 
 **Interfaces:**
 - Consumes: Task 2 `RecordingClock`.
@@ -640,6 +721,7 @@ git commit -m "feat(overlay): capsule layout that opens into the toolbar"
 - `meeting-cards.store.test.ts`: `cardHeight` of the full recording card is 48 without an event and 100 with one.
 - `meeting-card-window.test.tsx`: no longer imports or clicks the card's Stop. Window sizing expectations use the closed rule (`width: 320`, compact height) unless the test opens the toolbar.
 - `stopActiveRecording` keeps its own store test. Only the button goes.
+- `overlay-capsule.test.tsx` (Task 9's file) gains: exactly one element named `/Stop/` in the document while a recording card shows. It lives here, not in Task 9, because the card's Stop exists until this task.
 
 - [ ] **Step 2: Run to verify failure**
 
@@ -657,7 +739,7 @@ Expected: FAIL.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/pages/app/components/MeetingCard.tsx src/lib/meeting-cards.store.ts src/tests/meeting-card*.test.ts*
+git add src/pages/app/components/MeetingCard.tsx src/lib/meeting-cards.store.ts src/tests/meeting-card*.test.ts* src/tests/overlay-capsule.test.tsx
 git commit -m "feat(overlay): the capsule's Stop is the only Stop"
 ```
 
@@ -722,6 +804,7 @@ git diff --name-only --diff-filter=d origin/main...HEAD -- '*.test.*'
 ```
 
 Pass that list to `npx vitest run`. Then run `cd src-tauri && cargo test`. Expected: PASS.
+- [ ] **Step 2b: Full suite.** Unchanged tests can break too: the command rename, the new `openToolbar` import under whole-module mocks, the removed `registerSystemAudioCallback`, the pill labels. Run `npx vitest run` and list the failing files. For each, run the same file on `main` (`git worktree add ../mw-main origin/main`, symlink `node_modules` into it, `npx vitest run <file>` there). Fix every failure `main` does not also have. A failure `main` shares is pre-existing: note it in the PR, do not fix it here.
 
 - [ ] **Step 3:** Grep for each leftover. Expected: no hits outside tests, docs and the untouched `speech/*` / `useSystemAudio` internals.
   - `set_window_height`
@@ -732,4 +815,5 @@ Pass that list to `npx vitest run`. Then run `cd src-tauri && cargo test`. Expec
   - `WingIcon` (in `src/pages/app/index.tsx`)
   - `micOpen ||`
   - `STATUS_DOT_COLORS`
+  - `resizeWindow(shouldOpenPopover)`
 - [ ] **Step 4:** Commit any fix-ups with `git commit -m "chore(overlay): tidy capsule leftovers"`. Skip this step if nothing changed.
