@@ -119,13 +119,18 @@ panel from the closed capsule (the contact chip, Ask) opens the toolbar first, s
 window never carries an invisible strip. A popover that is hidden while its flag is
 set (today `micOpen`'s hidden popover) must not widen or grow the window.
 
-**While the toolbar is closed the window is always `CAPSULE_WIDTH` × (54 + the
-compact card's height, if a card shows), whatever else is set.** Every term of
-today's resize check (`isPopoverOpen` with `state.response`, `state.error`,
-`keepEngaged`, `isLoading`, `hasMeetingTranscript`; and `isContactPickerOpen`,
-`isFilesPopoverOpen`, `messageHistoryOpen`, `micOpen` in the resize effect,
-`useCompletion.ts:2210-2247`) counts only while the toolbar is open, and the Ask
-answer popover's controlled `open` (`Input.tsx:144`) is ANDed with the open flag too.
+**While the toolbar is closed the window is always `CAPSULE_WIDTH` ×
+`BAR_HEIGHT + CARD_GAP + cardHeight(card, true)` when a card shows (`BAR_HEIGHT`
+alone otherwise), whatever else is set.** `resizeWindow` applies this closed rule
+first, before its `isAnyPopoverOpen()` early return and regardless of `expanded`
+(`useWindow.ts:37-39`), so a mounted popper wrapper can never hold a closed window
+large. Every term of today's resize check (`isPopoverOpen` with `state.response`,
+`state.error`, `keepEngaged`, `isLoading`, `hasMeetingTranscript`; and
+`isContactPickerOpen`, `isFilesPopoverOpen`, `messageHistoryOpen` in the resize
+effect, `useCompletion.ts:2210-2247`) counts only while the toolbar is open, and the
+Ask answer popover's controlled `open` (`Input.tsx:144`) is ANDed with the open flag
+too. `micOpen` is dropped from the resize terms entirely: `toggleRecording` sets it
+(`useCompletion.ts:2472`) while its popover is hidden, so it never sizes the window.
 A controlled `open` change does not fire `onOpenChange`, so closing does not call
 `reset()` and the answer is kept for the next open.
 
@@ -137,7 +142,10 @@ A controlled `open` change does not fire `onOpenChange`, so closing does not cal
   render scope (the MutationObserver, the mouseup handler, the pill's restore at
   `MinimizedPill.tsx:75`), and the page's own controls in `index.tsx` sit outside
   `Completion`. `resizeWindow` reads the flag at call time; the store is the only
-  source of the window width.
+  source of the window width. Every change of the flag calls `resizeWindow` (from
+  the store setter, or with `open` in the resize effect's deps): opening by "›"
+  changes no other resize term, and the CSS `hidden` toggles do not wake the
+  MutationObserver, which filters on `data-state` (`useWindow.ts:95-100`).
 - The recording start time is published through a store too, so the capsule, the
   card and the pill read one value (see "Clock").
 
@@ -202,8 +210,10 @@ Wiring:
   `vad.errored`), the capsule must not claim a healthy recording: the clock slot
   shows "Starting…" while loading and "Mic error" on failure, and Stop still stops.
   AutoSpeechVAD reports `listening` and `errored` upward for this.
-- AutoSpeechVAD becomes headless capture (no button) mounted at one fixed position in
-  the tree (see "Mounting"); Record and Stop are separate buttons, so the capsule,
+- AutoSpeechVAD becomes headless capture (no button) at one fixed position in the
+  tree (see "Mounting"). It keeps its conditional mount on `canUseVoice && enableVAD`
+  (`Audio.tsx:149-160`): that unmount is what closes the mic, and with
+  `startOnLoad: true` an always-mounted copy would open the mic at launch; Record and Stop are separate buttons, so the capsule,
   open toolbar and Ask layouts never remount the capture.
 
 Clock: `m:ss` under an hour, `h:mm:ss` after. One shared formatter serves the
@@ -224,11 +234,17 @@ small leaf component that ticks on its own, so the 1 s tick does not re-render
   effect that reacts to the flag: an effect would let the resize effect run first
   with `open` still false and size the window at capsule width with the popover
   mounted, then resize again.
-- Also opens on: a new answer request (an Ask submit, the Ctrl+Shift+S screenshot
-  shortcut, which submits through `captureScreenshot`) and a new error in
-  `state.error` (for example an STT failure in `AutoSpeechVad.tsx:189-195`). Today
-  these open the panel; they open the toolbar instead, so nothing is produced out of
-  sight. The focus-loss hold below then applies while the answer streams.
+- Also opens on: a new answer request the user made (an Ask submit, the
+  Ctrl+Shift+S screenshot shortcut, which submits through `captureScreenshot`), and
+  an error from that request. Today these open the panel; they open and focus the
+  toolbar instead, so nothing is produced out of sight. The focus-loss hold below
+  then applies while the answer streams.
+- An error from the meeting capture itself (an STT failure in
+  `AutoSpeechVad.tsx:189-195`, which can fire on every mic segment during a
+  recording) does not open the toolbar: the capsule's clock slot shows
+  "Transcript error" until the next successful line, and the error shows in the panel
+  on the next open. This keeps the closed capsule at its size during a call, and
+  avoids an auto-opened toolbar that never had focus and so never gets a blur.
 - Ctrl+\ (toggle window) shows or hides the overlay only; today it emits the same
   `focus-text-input` event as Ctrl+Shift+I (`shortcuts.rs:212`, `:247` in
   `handle_toggle_window`; `:664` in `handle_focus_input`), so the two must be told
@@ -238,12 +254,20 @@ small leaf component that ticks on its own, so the 1 s tick does not re-render
   are enough there (finding another signal is the builder's call).
 - Esc closes one layer per press, in this order: an open Radix layer (contact picker,
   Files, message history, which handle Esc themselves), then Ask, then the toolbar.
-  The toolbar's Esc handler ignores the key when the event is `defaultPrevented` or a
-  popover is open (`isAnyPopoverOpen()`), so one press never closes a popover and Ask
-  or the toolbar together.
+  The toolbar's Esc handler ignores the key when the event is `defaultPrevented` or
+  one of the named flags (`isContactPickerOpen`, `isFilesPopoverOpen`,
+  `messageHistoryOpen`) is set, so one press never closes a popover and Ask or the
+  toolbar together. It does not use `isAnyPopoverOpen()`, which also counts the
+  answer/transcript panel.
+- The answer/transcript panel is not a layer of its own. It is a controlled Radix
+  popover whose dismiss resets nothing while it has content (`Input.tsx:144-160`), and
+  Radix prevents the default on Esc, so left alone it would swallow every Esc while an
+  answer or transcript shows. Its `onEscapeKeyDown` therefore runs the toolbar's Esc
+  step itself (collapse Ask, else close the toolbar) and prevents the default, so the
+  window-level handler does not run it a second time.
 - Never closes on focus loss while Ask has text, an answer is streaming, a screenshot
   capture is in flight (`isScreenshotLoading`; the capture window takes focus,
-  `window.rs:464`), the attach file dialog is open, message history is open, or a
+  `capture.rs:151`), the attach file dialog is open, message history is open, or a
   popover the user opened (contact picker, files) is open. The live transcript panel
   alone does not hold the toolbar open.
 - The focus-loss handler is a stable callback that reads these conditions from a ref
@@ -257,7 +281,10 @@ small leaf component that ticks on its own, so the 1 s tick does not re-render
   clears `messageHistoryOpen`.
 - Near the right screen edge, opening makes `keep_window_on_screen` move the window
   left. The x before opening is remembered and restored on close, so the capsule does
-  not drift left on every open.
+  not drift left on every open, but only if the window has not moved since it opened:
+  any drag (the drag handle is only in the open toolbar) or `move_window` forgets the
+  remembered x, so a close never undoes a move. Minimise while open also forgets it;
+  the pill snapshot keeps the current x.
 
 ### Mounting
 
@@ -279,9 +306,12 @@ small leaf component that ticks on its own, so the 1 s tick does not re-render
 - Opening the toolbar during a recording ("›" or Ctrl+Shift+I) shows the transcript
   below it as today, including the existing hide control. It anchors under the open
   toolbar, never over the closed capsule.
-- Opening the toolbar resets `meetingPanelHidden` and `meetingTranscriptHidden`, as
-  the Ask button's click does today (`Input.tsx:189-193`), so a transcript hidden with
-  its X comes back on the next open. Ctrl+Shift+I goes through the same open path, not
+- Opening the toolbar resets `meetingPanelHidden` (set by the panel's X,
+  `Input.tsx:281-285`), as the Ask button's click does today (`Input.tsx:189-193`),
+  so a transcript hidden with its X comes back on the next open. It resets
+  `meetingTranscriptHidden` (set when a recording stops, `useCompletion.ts:1656`) only
+  while `recording` is true, so a finished meeting's transcript does not reappear on
+  every open after the call; the Ask button keeps today's behaviour. Ctrl+Shift+I goes through the same open path, not
   straight to `expandAsk`.
 - Transcript lines keep arriving and are kept while the capsule is closed; nothing
   about capture or storage changes.
@@ -290,12 +320,18 @@ small leaf component that ticks on its own, so the 1 s tick does not re-render
 
 ### Minimise and restore
 
-- `handleMinimize` clears the `open` flag (and collapses an empty Ask, clearing the
-  popover flags) at the same synchronous point as `setMinimized(true)`, before the
-  gate stops `resizeWindow`.
+- `handleMinimize` (in the page) clears the `open` flag at the same synchronous point
+  as `setMinimized(true)`, before the gate stops `resizeWindow`. Collapsing an empty
+  Ask and clearing the popover flags is `Completion`'s job, because `askExpanded`,
+  `input` and the flags are its state: it registers a collapse callback in the store
+  (as `usePillRecordAction` does with `setPillActions`) or collapses in a layout
+  effect keyed on minimised.
 - The restore sequence re-derives width as well as height from the store, so the
-  snapshot's 500 px width from an open toolbar is replaced by `CAPSULE_WIDTH`, and the
-  page's rehydrate-on-mount path (`index.tsx:107-123`) does the same.
+  snapshot's 500 px width from an open toolbar is replaced by `CAPSULE_WIDTH`.
+- The page's rehydrate-on-mount path (`index.tsx:107-123`) is not a restore: its
+  minimised branch keeps pill dimensions (`pillWindowSize`, `restyle: true`) as
+  today. Its not-minimised branch calls `resizeWindow`, so a reload while the toolbar
+  was open comes back closed at capsule size (the `open` flag starts false).
 
 ### Window
 
@@ -342,10 +378,15 @@ small leaf component that ticks on its own, so the 1 s tick does not re-render
 - The `system_audio` shortcut (Ctrl+Shift+M). It must not register even for users who
   saved a custom binding for it, because `useSystemAudio` stays mounted and would
   start live answers with no visible sign. Removed at every layer: the default in
-  `src/config/shortcuts.ts`, the Rust dispatch arm and `handle_system_audio_shortcut`
-  (`shortcuts.rs:111`, `:326-344`), and the frontend `toggle-system-audio` listener
-  and `registerSystemAudioCallback` (`useGlobalShortcuts.ts:202-208`). Nothing left
-  in the overlay can start `systemAudio` capture.
+  `src/config/shortcuts.ts`; the persisted-config loader, whose merge
+  (`{ ...defaults.bindings, ...parsed.bindings }`, `shortcuts.storage.ts:57`) keeps a
+  saved `system_audio` binding, so it drops that key before `update_shortcuts`
+  registers anything (otherwise the key would still be grabbed and, with the arm
+  gone, fall into the `custom_action` arm); the Rust dispatch arm and
+  `handle_system_audio_shortcut` (`shortcuts.rs:111`, `:326-344`); and the frontend
+  `toggle-system-audio` listener (`useGlobalShortcuts.ts:202-208`),
+  `registerSystemAudioCallback` (`useGlobalShortcuts.ts:81-82`) and its caller.
+  Nothing left in the overlay can start `systemAudio` capture.
 - The disabled guest-audio "people" button (`Audio.tsx`). Not replaced (builder's
   call recorded: the live transcript already shows the other side's lines).
 - The wing logo as the settings button.
@@ -383,7 +424,8 @@ New tests, at minimum:
   minimised gate rejects a width change; `fallback_restore_rect` uses 320 px;
   first-launch centring uses 320 px; opening near the right screen edge stays on
   screen and closing restores the remembered x.
-- **Width and height choice.** Closed capsule is `CAPSULE_WIDTH` × (54 + compact card)
+- **Width and height choice.** Closed capsule is `CAPSULE_WIDTH` ×
+  (`BAR_HEIGHT + CARD_GAP + cardHeight(card, true)`, or `BAR_HEIGHT` with no card)
   even with `response`, `error`, `keepEngaged`, transcript lines or a popover flag
   set; open is 500 px; a hidden popover (`micOpen`, `Audio.tsx:180`) neither widens
   nor grows the window; the MutationObserver's `resizeWindow(false)` does not shrink
@@ -392,17 +434,22 @@ New tests, at minimum:
 - **Open/close rules.** Focus loss does not close while Ask has text, an answer
   streams, a screenshot is in flight, the file dialog, message history, contact
   picker or Files popover is open; focus loss with only the transcript showing does
-  close; Esc closes one layer per press (popover, then Ask, then toolbar); a popover
-  or Ask opened from the closed capsule opens the toolbar first; closing keeps the
-  draft text and the streamed answer; closing or collapsing never leaves
-  `isContactPickerOpen` or `isFilesPopoverOpen` true; a new request or error opens the
-  toolbar.
+  close; Esc closes one layer per press (popover, then Ask, then toolbar), including
+  while an answer or transcript shows; a popover or Ask opened from the closed capsule
+  opens the toolbar first; "›" opening resizes to 500 px with no popover involved;
+  closing keeps the draft text and the streamed answer; closing or collapsing never
+  leaves `isContactPickerOpen` or `isFilesPopoverOpen` true; closing after a manual
+  recording set `micOpen` still returns to capsule size; a new user request opens and
+  focuses the toolbar; a meeting STT error does not open it and shows "Transcript
+  error"; the remembered x is restored on close only when the window did not move.
+- **Reload and restore.** A reload while not minimised comes back closed at capsule
+  size; a reload while minimised keeps pill dimensions.
 - **Shortcuts.** Ctrl+\ (toggle window) neither opens the toolbar nor expands Ask;
   Ctrl+Shift+I does both. A persisted custom `system_audio` binding is not
   registered, and no event or callback path reaches `systemAudio` start;
   `audio_recording` still registers with the new name and description.
-- **Live transcript.** Lines arriving while closed keep the capsule at 54 px plus any
-  card and are kept; opening mid-recording shows them (600 px); closing returns to
+- **Live transcript.** Lines arriving while closed keep the capsule at its closed
+  height and are kept; opening mid-recording shows them (600 px); closing returns to
   the capsule height; opening after an X-hide shows the transcript again.
 - **Capsule states.** A render test per state (setup incomplete, idle, recording,
   log hold, log hold with a new recording, Ask open): Record disabled with the setup
