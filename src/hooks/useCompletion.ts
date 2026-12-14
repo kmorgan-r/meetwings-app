@@ -148,11 +148,10 @@ export const useCompletion = () => {
     currentConversationId: null,
     conversationHistory: [],
   });
-  const [micOpen, setMicOpen] = useState(false);
   const [enableVAD, setEnableVAD] = useState(false);
-  // Feeds the silent-updater install gate: the mic or VAD listening counts as
-  // an active capture while either is on.
-  useReportCaptureActivity("mic", micOpen || enableVAD);
+  // Feeds the silent-updater install gate: VAD listening counts as an active
+  // capture. enableVAD is the only mic flag (auto-record, pill and capsule all drive it).
+  useReportCaptureActivity("mic", enableVAD);
   const [messageHistoryOpen, setMessageHistoryOpen] = useState(false);
   const [isFilesPopoverOpen, setIsFilesPopoverOpenState] = useState(false);
   // Opening a picker is a user request: it opens the toolbar in the same call.
@@ -2498,7 +2497,7 @@ export const useCompletion = () => {
 
   const toggleRecording = useCallback(() => {
     // DO NOT convert this to setEnableVAD(v => !v), however much
-    // react-hooks/exhaustive-deps wants you to given the [enableVAD, micOpen]
+    // react-hooks/exhaustive-deps wants you to given the [enableVAD]
     // deps below. Reading the render-time value is load-bearing: auto-record
     // (useMeetingAutoRecord) owns the mic while enableVAD is true, and a stale
     // updater would apply on top of auto-record's pending `true`, yield false,
@@ -2514,8 +2513,7 @@ export const useCompletion = () => {
       return;
     }
     setEnableVAD(!enableVAD);
-    setMicOpen(!micOpen);
-  }, [enableVAD, micOpen, meetwingsApiEnabled, selectedSttProvider?.provider]);
+  }, [enableVAD, meetwingsApiEnabled, selectedSttProvider?.provider]);
 
   // Not a cleanup on the capture-edge effect: its deps can change mid-recording
   // and the re-run returns early on wasActive, which would leave the clock blank.
@@ -2683,8 +2681,6 @@ export const useCompletion = () => {
     setState,
     enableVAD,
     setEnableVAD,
-    micOpen,
-    setMicOpen,
     currentConversationId: state.currentConversationId,
     conversationHistory: state.conversationHistory,
     loadConversation,

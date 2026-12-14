@@ -7,6 +7,10 @@ import {
   getToolbarOpen,
   resetOverlayCapsuleForTests,
 } from "@/lib/overlay-capsule.store";
+import {
+  __resetActivityForTests,
+  getActivitySnapshot,
+} from "@/lib/updater/recording-activity.store";
 import { fetchAIResponse, getConversationById, saveConversation } from "@/lib";
 
 vi.mock("sonner", () => ({
@@ -28,8 +32,8 @@ const APP_CONTEXT = {
 };
 vi.mock("@/contexts", () => ({ useApp: () => APP_CONTEXT }));
 
-// toggleRecording is not in the hook's return; the audio_recording shortcut
-// reaches it through this registration, so the tests do the same.
+// The audio_recording shortcut reaches toggleRecording through this
+// registration, so the tests do the same.
 const audio = vi.hoisted(() => ({ toggle: (() => {}) as () => void }));
 vi.mock("@/hooks", () => ({
   useGlobalShortcuts: () => ({
@@ -100,6 +104,7 @@ function rejectRequests() {
 beforeEach(() => {
   vi.clearAllMocks();
   resetOverlayCapsuleForTests();
+  __resetActivityForTests();
   APP_CONTEXT.selectedSttProvider = { provider: "openai" };
   APP_CONTEXT.meetwingsApiEnabled = false;
   vi.mocked(localStorage.getItem).mockReturnValue(null);
@@ -159,11 +164,19 @@ describe("useCompletion capsule sizing", () => {
   it("toggleRecording while closed never sizes the window past the capsule", () => {
     const { result } = renderHook(() => useCompletion());
     act(() => audio.toggle());
-    expect(result.current.micOpen).toBe(true);
+    expect(result.current.enableVAD).toBe(true);
     expect(lastSize()).toEqual(size(320, 54));
     act(() => openToolbar());
     act(() => closeToolbar());
     expect(lastSize()).toEqual(size(320, 54));
+  });
+
+  it("auto-record start then toggleRecording Stop leaves no capture reported", () => {
+    const { result } = renderHook(() => useCompletion());
+    act(() => result.current.setEnableVAD(true)); // as auto-record does
+    act(() => audio.toggle());
+    expect(result.current.enableVAD).toBe(false);
+    expect(getActivitySnapshot().capturing).toBe(false);
   });
 
   it("opening the contact picker opens the toolbar before the next render", () => {
