@@ -267,7 +267,11 @@ const mockEverything = () => {
   vi.doMock("@/lib/functions/conversation-title", () => ({
     applyAIConversationTitle: vi.fn(async () => {}),
   }));
-  vi.doMock("@/hooks/useWindow", () => ({
+  vi.doMock("@tauri-apps/api/webviewWindow", () => ({
+    getCurrentWebviewWindow: () => ({ label: "main", setFocus: vi.fn(async () => {}) }),
+  }));
+  vi.doMock("@/hooks/useWindow", async (orig) => ({
+    ...(await orig<Record<string, unknown>>()),
     useWindowResize: () => ({ resizeWindow: vi.fn(async () => {}) }),
     resizeWindow: vi.fn(async () => {}),
     isAnyPopoverOpen: () => false,
@@ -467,7 +471,11 @@ async function closePicker() {
 
 /** Meeting assist on, mic (VAD) open, transcript lines present. */
 async function startMeetingByHand(lines = ["Hello everyone", "Let's begin"]) {
+  // The panel shows only while the toolbar is open; the user opens it. Same
+  // module registry as the app under test (beforeEach resets modules).
+  const { openToolbar } = await import("@/hooks/useWindow");
   act(() => {
+    openToolbar();
     probe.completion.setEnableVAD(true);
   });
   for (const line of lines) {

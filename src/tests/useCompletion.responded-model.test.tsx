@@ -35,8 +35,12 @@ vi.mock("@/hooks", () => ({
 }));
 
 const resizeWindow = vi.hoisted(() => vi.fn(async () => {}));
-vi.mock("@/hooks/useWindow", () => ({
+vi.mock("@/hooks/useWindow", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useWindow")>()),
   useWindowResize: () => ({ resizeWindow }),
+}));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ label: "main", setFocus: vi.fn(async () => {}) }),
 }));
 
 vi.mock("@/lib", () => {
