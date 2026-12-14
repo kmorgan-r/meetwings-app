@@ -227,6 +227,7 @@ pub fn run() {
         .manage(CaptureState::default())
         .manage(window::ContentProtectionState::default())
         .manage(window::OverlayMinimizeState::default())
+        .manage(window::OverlayAnchorState::default())
         .manage(shortcuts::RegisteredShortcuts::default())
         .manage(shortcuts::LicenseState::default())
         .manage(shortcuts::MoveWindowState::default())
@@ -273,7 +274,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_app_version,
             is_rosetta_translated,
-            window::set_window_height,
+            window::set_window_size,
             window::open_dashboard,
             window::toggle_dashboard,
             window::move_window,

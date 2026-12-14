@@ -9,8 +9,12 @@ use tauri::{
 // The offset from the top of the screen to the window
 const TOP_OFFSET: i32 = 54;
 
-// The overlay's LOGICAL width. Must match `width` in tauri.conf.json. The
-// panels below the bar (answers, transcript, files) share it via w-screen.
+// The closed capsule's LOGICAL width. Must match `width` in tauri.conf.json
+// (the launch size).
+const CAPSULE_WIDTH: f64 = 320.0;
+
+// The open toolbar's LOGICAL width. The frontend sends it; Rust only tests it.
+#[allow(dead_code)]
 const BAR_WIDTH: f64 = 500.0;
 
 // Distance between the minimized pill and the work-area edges, in physical px.
@@ -37,7 +41,7 @@ impl Default for ContentProtectionState {
 
 /// The main overlay's pre-minimize geometry, in PHYSICAL pixels:
 /// (x, y, width, height). In-memory only — a restart starts un-minimized,
-/// and restore falls back to the BAR_WIDTH x 54 bar when this is None.
+/// and restore falls back to the CAPSULE_WIDTH x 54 capsule when this is None.
 ///
 /// `minimized` is the SOURCE OF TRUTH for whether the window is currently the
 /// corner pill. It cannot be derived from `saved`: restore deliberately keeps
@@ -59,6 +63,61 @@ impl Default for OverlayMinimizeState {
             minimized: Mutex::new(false),
         }
     }
+}
+
+/// Where the overlay sat before a width grow moved it, so the matching shrink
+/// can put it back. PHYSICAL pixels. In-memory only.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RememberedAnchor {
+    pub x_before: i32,
+    pub pos_after: (i32, i32),
+}
+
+#[derive(Default)]
+pub struct OverlayAnchorState {
+    pub remembered: Mutex<Option<RememberedAnchor>>,
+}
+
+/// Only a grow that the on-screen clamp actually moved is worth remembering.
+fn remember_anchor(grew: bool, before: (i32, i32), after: (i32, i32)) -> Option<RememberedAnchor> {
+    (grew && after != before).then_some(RememberedAnchor {
+        x_before: before.0,
+        pos_after: after,
+    })
+}
+
+/// The remembered x, only while the window is still where the clamp left it;
+/// a window the user has dragged since keeps its position.
+fn anchor_x_to_restore(remembered: Option<RememberedAnchor>, current: (i32, i32)) -> Option<i32> {
+    remembered
+        .filter(|a| a.pos_after == current)
+        .map(|a| a.x_before)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ResizeStep {
+    Skip,
+    Grow,
+    Shrink,
+    SameWidth,
+}
+
+/// Widths are logical px. `Skip` whenever minimized: the pill is not resized.
+fn resize_step(minimized: bool, current_width: f64, new_width: f64) -> ResizeStep {
+    if minimized {
+        ResizeStep::Skip
+    } else if (new_width - current_width).abs() < 1.0 {
+        ResizeStep::SameWidth
+    } else if new_width > current_width {
+        ResizeStep::Grow
+    } else {
+        ResizeStep::Shrink
+    }
+}
+
+/// Centre X of a window of `window_width` on a monitor of `monitor_width`.
+fn top_center_x(monitor_width: u32, window_width: u32) -> i32 {
+    (monitor_width as i32 - window_width as i32) / 2
 }
 
 /// Apply the flag to every app window that exists right now. Capture
@@ -115,7 +174,7 @@ pub fn position_window_top_center(
         let window_size = window.outer_size()?;
 
         // Calculate center X position
-        let center_x = (monitor_size.width as i32 - window_size.width as i32) / 2;
+        let center_x = top_center_x(monitor_size.width, window_size.width);
 
         // Set the window position
         window.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
@@ -201,8 +260,8 @@ fn keep_window_on_screen(window: &WebviewWindow) {
 }
 
 /// The rect `restore_overlay` falls back to when no snapshot exists (hot
-/// reload, restore-before-minimize, or after a restart): the BAR_WIDTH x 54
-/// LOGICAL bar, top-center of the given work area, converted to physical pixels.
+/// reload, restore-before-minimize, or after a restart): the CAPSULE_WIDTH x 54
+/// LOGICAL capsule, top-center of the given work area, converted to physical pixels.
 /// Uses the work area (not monitor size) and the passed scale, matching the
 /// pill's own monitor-sensitivity — `position_window_top_center` is NOT used
 /// because its `primary_monitor()` would teleport a second-monitor user's
@@ -211,7 +270,7 @@ fn fallback_restore_rect(
     work_area: &PhysicalRect<i32, u32>,
     scale_factor: f64,
 ) -> (i32, i32, u32, u32) {
-    let width = (BAR_WIDTH * scale_factor).round() as u32;
+    let width = (CAPSULE_WIDTH * scale_factor).round() as u32;
     let height = (54.0 * scale_factor).round() as u32;
     let x = work_area.position.x + (work_area.size.width as i32 - width as i32) / 2;
     let y = work_area.position.y + (TOP_OFFSET as f64 * scale_factor).round() as i32;
@@ -238,9 +297,10 @@ pub fn center_window_completely(window: &WebviewWindow) -> Result<(), Box<dyn st
 }
 
 #[tauri::command]
-pub fn set_window_height(
+pub fn set_window_size(
     app: AppHandle,
     window: tauri::WebviewWindow,
+    width: f64,
     height: u32,
 ) -> Result<(), String> {
     use tauri::{LogicalSize, Size};
@@ -250,35 +310,68 @@ pub fn set_window_height(
     // reloads; this one is not. Without it, a reload while minimized lets the
     // MutationObserver stretch the pill back to a 600px bar from the pill's
     // bottom-right anchor — most of it off the right edge of the screen —
-    // before the frontend has finished reading the flag back.
-    if *app
+    // before the frontend has finished reading the flag back. Read first,
+    // before any fallible window read.
+    let minimized = *app
         .state::<OverlayMinimizeState>()
         .minimized
         .lock()
-        .unwrap()
-    {
+        .unwrap();
+    if minimized {
         return Ok(());
     }
+
+    // A failed read passes `width` as the current width (SameWidth), like the
+    // same-size check below tolerating a failed read.
+    let sizes = (window.inner_size(), window.scale_factor());
+    let current_width = match &sizes {
+        (Ok(size), Ok(scale)) => size.width as f64 / scale,
+        _ => width,
+    };
+    let step = resize_step(minimized, current_width, width);
 
     // useWindow's MutationObserver asks for the same height on every DOM
     // change, i.e. every arriving transcript segment. Resizing to the size the
     // window already has, plus keep_window_on_screen's monitor queries, is
     // WindowServer work for nothing (#114).
-    if let (Ok(current), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
-        if is_same_size(current, BAR_WIDTH, height as f64, scale) {
+    if let (Ok(current), Ok(scale)) = sizes {
+        if is_same_size(current, width, height as f64, scale) {
             return Ok(());
         }
     }
 
-    // Simply set the window size with fixed width and new height
-    let new_size = LogicalSize::new(BAR_WIDTH, height as f64);
+    let before = window.outer_position().ok().map(|p| (p.x, p.y));
+
     window
-        .set_size(Size::Logical(new_size))
+        .set_size(Size::Logical(LogicalSize::new(width, height as f64)))
         .map_err(|e| format!("Failed to resize window: {}", e))?;
 
     // Growing from a bottom or right anchor is what pushes the bar off the
     // work area; this is the one place every expand/collapse passes through.
     keep_window_on_screen(&window);
+
+    let anchor_state = app.state::<OverlayAnchorState>();
+    let mut remembered = anchor_state.remembered.lock().unwrap();
+    match (step, before) {
+        (ResizeStep::Grow, Some(before)) => {
+            if let Ok(after) = window.outer_position() {
+                *remembered = remember_anchor(true, before, (after.x, after.y));
+            }
+        }
+        (ResizeStep::Shrink, Some(before)) => {
+            let current = (before.0, before.1);
+            if let Some(x) = anchor_x_to_restore(*remembered, current) {
+                if let Err(e) =
+                    window.set_position(Position::Physical(PhysicalPosition::new(x, current.1)))
+                {
+                    eprintln!("Failed to restore the overlay position: {}", e);
+                }
+                keep_window_on_screen(&window);
+            }
+            *remembered = None;
+        }
+        _ => {}
+    }
 
     Ok(())
 }
@@ -319,6 +412,8 @@ pub fn minimize_overlay(
     restyle: bool,
 ) -> Result<(), String> {
     let state = app.state::<OverlayMinimizeState>();
+    // Minimising forgets the remembered x.
+    *app.state::<OverlayAnchorState>().remembered.lock().unwrap() = None;
 
     if restyle_is_stale(restyle, *state.minimized.lock().unwrap()) {
         return Ok(());
@@ -626,6 +721,67 @@ mod tests {
     }
 
     #[test]
+    fn same_height_different_width_is_not_same_size() {
+        let current = PhysicalSize::new(500, 54);
+        assert!(!is_same_size(current, CAPSULE_WIDTH, 54.0, 1.0));
+        assert!(is_same_size(PhysicalSize::new(320, 54), CAPSULE_WIDTH, 54.0, 1.0));
+    }
+
+    #[test]
+    fn launch_width_is_the_capsule_width() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        // The main window entry has no "label" key; Tauri defaults it to "main".
+        let main = &conf["app"]["windows"][0];
+        assert_eq!(main["width"].as_f64().unwrap(), CAPSULE_WIDTH);
+    }
+
+    #[test]
+    fn first_launch_centres_the_capsule() {
+        // 320 px window on a 1920 px primary monitor (scale 1).
+        assert_eq!(top_center_x(1920, 320), 800);
+    }
+
+    #[test]
+    fn minimised_gate_skips_any_width_change() {
+        assert_eq!(resize_step(true, CAPSULE_WIDTH, BAR_WIDTH), ResizeStep::Skip);
+        assert_eq!(resize_step(true, BAR_WIDTH, CAPSULE_WIDTH), ResizeStep::Skip);
+    }
+
+    #[test]
+    fn resize_step_follows_the_width() {
+        assert_eq!(resize_step(false, CAPSULE_WIDTH, BAR_WIDTH), ResizeStep::Grow);
+        assert_eq!(resize_step(false, BAR_WIDTH, CAPSULE_WIDTH), ResizeStep::Shrink);
+        assert_eq!(resize_step(false, BAR_WIDTH, BAR_WIDTH), ResizeStep::SameWidth);
+    }
+
+    #[test]
+    fn open_near_right_edge_then_close_restores_x() {
+        // Negative-origin second monitor (Review Focus 5).
+        let area = rect(-1920, 0, 1920, 1040);
+        let before = (-340, 54); // capsule's right edge 20 px from the edge
+        let after = clamp_into_work_area(&area, before.0, before.1, 500, 54);
+        assert_eq!(after, (-500, 54));
+        let anchor = remember_anchor(true, before, after);
+        assert_eq!(anchor_x_to_restore(anchor, after), Some(-340));
+        // The restored x is itself on screen at capsule width.
+        assert_eq!(clamp_into_work_area(&area, -340, 54, 320, 54), (-340, 54));
+    }
+
+    #[test]
+    fn a_moved_window_forgets_the_anchor() {
+        let anchor = remember_anchor(true, (100, 54), (60, 54));
+        assert_eq!(anchor_x_to_restore(anchor, (60, 90)), None); // dragged down
+        assert_eq!(anchor_x_to_restore(anchor, (10, 54)), None); // moved left
+    }
+
+    #[test]
+    fn no_anchor_when_the_clamp_did_not_move_or_the_window_shrank() {
+        assert_eq!(remember_anchor(true, (100, 54), (100, 54)), None);
+        assert_eq!(remember_anchor(false, (100, 54), (60, 54)), None);
+    }
+
+    #[test]
     fn stale_restyle_is_a_noop() {
         assert!(restyle_is_stale(true, false));
         assert!(!restyle_is_stale(true, true));
@@ -722,23 +878,23 @@ mod tests {
         assert_eq!(clamp_into_work_area(&area, 300, 300, 600, 600), (0, 0));
     }
 
-    // The restore fallback: 500x54 LOGICAL at top center, converted through the
+    // The restore fallback: 320x54 LOGICAL at top center, converted through the
     // scale factor to physical pixels.
     #[test]
     fn fallback_rect_scale_one() {
         let area = rect(0, 0, 1920, 1080);
         let (x, y, w, h) = fallback_restore_rect(&area, 1.0);
-        assert_eq!((x, y, w, h), ((1920 - 500) / 2, TOP_OFFSET, 500, 54));
+        assert_eq!((x, y, w, h), ((1920 - 320) / 2, TOP_OFFSET, 320, 54));
     }
 
     #[test]
     fn fallback_rect_fractional_scale() {
         let area = rect(0, 0, 2560, 1440);
-        // 1.5x: 500 logical = 750 physical, 54 logical = 81 physical.
+        // 1.5x: 320 logical = 480 physical, 54 logical = 81 physical.
         let (x, y, w, h) = fallback_restore_rect(&area, 1.5);
         assert_eq!(
             (x, y, w, h),
-            ((2560 - 750) / 2, (54.0 * 1.5) as i32, 750, 81)
+            ((2560 - 480) / 2, (54.0 * 1.5) as i32, 480, 81)
         );
     }
 
