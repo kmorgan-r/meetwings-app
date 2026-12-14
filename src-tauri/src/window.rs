@@ -724,7 +724,12 @@ mod tests {
     fn same_height_different_width_is_not_same_size() {
         let current = PhysicalSize::new(500, 54);
         assert!(!is_same_size(current, CAPSULE_WIDTH, 54.0, 1.0));
-        assert!(is_same_size(PhysicalSize::new(320, 54), CAPSULE_WIDTH, 54.0, 1.0));
+        assert!(is_same_size(
+            PhysicalSize::new(320, 54),
+            CAPSULE_WIDTH,
+            54.0,
+            1.0
+        ));
     }
 
     #[test]
@@ -744,15 +749,30 @@ mod tests {
 
     #[test]
     fn minimised_gate_skips_any_width_change() {
-        assert_eq!(resize_step(true, CAPSULE_WIDTH, BAR_WIDTH), ResizeStep::Skip);
-        assert_eq!(resize_step(true, BAR_WIDTH, CAPSULE_WIDTH), ResizeStep::Skip);
+        assert_eq!(
+            resize_step(true, CAPSULE_WIDTH, BAR_WIDTH),
+            ResizeStep::Skip
+        );
+        assert_eq!(
+            resize_step(true, BAR_WIDTH, CAPSULE_WIDTH),
+            ResizeStep::Skip
+        );
     }
 
     #[test]
     fn resize_step_follows_the_width() {
-        assert_eq!(resize_step(false, CAPSULE_WIDTH, BAR_WIDTH), ResizeStep::Grow);
-        assert_eq!(resize_step(false, BAR_WIDTH, CAPSULE_WIDTH), ResizeStep::Shrink);
-        assert_eq!(resize_step(false, BAR_WIDTH, BAR_WIDTH), ResizeStep::SameWidth);
+        assert_eq!(
+            resize_step(false, CAPSULE_WIDTH, BAR_WIDTH),
+            ResizeStep::Grow
+        );
+        assert_eq!(
+            resize_step(false, BAR_WIDTH, CAPSULE_WIDTH),
+            ResizeStep::Shrink
+        );
+        assert_eq!(
+            resize_step(false, BAR_WIDTH, BAR_WIDTH),
+            ResizeStep::SameWidth
+        );
     }
 
     #[test]
