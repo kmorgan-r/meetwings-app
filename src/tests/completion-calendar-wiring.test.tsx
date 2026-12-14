@@ -62,9 +62,12 @@ describe("<Completion /> wires useCalendarProposal into ContactPicker", () => {
       useOdooSetupState: () => null,
     }));
     vi.doMock("@/hooks", () => ({
+      useToolbarLifecycle: () => ({ escStep: vi.fn() }),
       useNotionPick: () => ({ picked: false, pickedRef: { current: false }, sourceRef: { current: "hand" }, toggle: vi.fn(), clear: vi.fn() }),
       useCompletion: () => ({
         enableVAD: false,
+        recording: false,
+        toggleRecording: vi.fn(),
         setEnableVAD: vi.fn(),
         meetingAssistMode: false,
         meetingTranscript: [],

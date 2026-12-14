@@ -1,6 +1,20 @@
-import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
+import {
+  useState,
+  useCallback,
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useSyncExternalStore,
+  type SetStateAction,
+} from "react";
 import { toast } from "sonner";
-import { useWindowResize } from "./useWindow";
+import { openToolbar, useWindowResize } from "./useWindow";
+import {
+  getToolbarOpen,
+  setManualStartedAt,
+  subscribeToToolbarOpen,
+} from "@/lib/overlay-capsule.store";
 import { useGlobalShortcuts } from "@/hooks";
 import {
   MAX_FILES,
@@ -119,7 +133,10 @@ export const useCompletion = () => {
     systemPrompt,
     screenshotConfiguration,
     setScreenshotConfiguration,
+    meetwingsApiEnabled,
+    selectedSttProvider,
   } = useApp();
+  const toolbarOpen = useSyncExternalStore(subscribeToToolbarOpen, getToolbarOpen);
   const globalShortcuts = useGlobalShortcuts();
 
   const [state, setState] = useState<CompletionState>({
@@ -131,18 +148,26 @@ export const useCompletion = () => {
     currentConversationId: null,
     conversationHistory: [],
   });
-  const [micOpen, setMicOpen] = useState(false);
   const [enableVAD, setEnableVAD] = useState(false);
-  // Feeds the silent-updater install gate: the mic or VAD listening counts as
-  // an active capture while either is on.
-  useReportCaptureActivity("mic", micOpen || enableVAD);
+  // Feeds the silent-updater install gate: VAD listening counts as an active
+  // capture. enableVAD is the only mic flag (auto-record, pill and capsule all drive it).
+  useReportCaptureActivity("mic", enableVAD);
   const [messageHistoryOpen, setMessageHistoryOpen] = useState(false);
-  const [isFilesPopoverOpen, setIsFilesPopoverOpen] = useState(false);
+  const [isFilesPopoverOpen, setIsFilesPopoverOpenState] = useState(false);
+  // Opening a picker is a user request: it opens the toolbar in the same call.
+  const setIsFilesPopoverOpen = useCallback((v: SetStateAction<boolean>) => {
+    if (v === true) openToolbar();
+    setIsFilesPopoverOpenState(v);
+  }, []);
   // Mirrors isFilesPopoverOpen: threaded to useOdooTarget (see
   // src/pages/app/components/completion/index.tsx) so ContactPicker's
   // Popover is controlled from here, and this hook's resize effect below can
   // see it open/close. See Finding 1 in the odoo-contact-picker review.
-  const [isContactPickerOpen, setIsContactPickerOpen] = useState(false);
+  const [isContactPickerOpen, setIsContactPickerOpenState] = useState(false);
+  const setIsContactPickerOpen = useCallback((v: SetStateAction<boolean>) => {
+    if (v === true) openToolbar();
+    setIsContactPickerOpenState(v);
+  }, []);
   // Task 12: the size of useOdooTarget's flat multi-target list. Threaded
   // down to useOdooTarget as setTargetCount (see
   // src/pages/app/components/completion/index.tsx), which calls it whenever
@@ -988,6 +1013,7 @@ export const useCompletion = () => {
         console.log("[Cost Tracking] Input is empty, returning");
         return;
       }
+      openToolbar();
 
       if (speechText) {
         setState((prev) => ({
@@ -1119,6 +1145,7 @@ export const useCompletion = () => {
               isLoading: false,
               error: e.message || "An error occurred",
             }));
+            openToolbar();
           }
           return;
         }
@@ -1158,6 +1185,7 @@ export const useCompletion = () => {
             error: error instanceof Error ? error.message : "An error occurred",
             isLoading: false,
           }));
+          openToolbar();
         }
       }
     },
@@ -1175,6 +1203,7 @@ export const useCompletion = () => {
   // Submit a quick action with meeting transcript context
   const submitWithMeetingContext = useCallback(
     async (action: string) => {
+      openToolbar();
       // This conversation's lines only, the same slice
       // summarizeCurrentConversation uses. The buffer is session-wide, so the
       // whole array would carry every earlier meeting into this prompt.
@@ -1390,6 +1419,7 @@ export const useCompletion = () => {
             error: error instanceof Error ? error.message : "An error occurred",
             isLoading: false,
           }));
+          openToolbar();
         }
       }
     },
@@ -1600,6 +1630,9 @@ export const useCompletion = () => {
   useEffect(() => {
     const wasActive = wasMeetingCaptureActiveRef.current;
     wasMeetingCaptureActiveRef.current = meetingCaptureActive;
+    if (wasActive !== meetingCaptureActive) {
+      setManualStartedAt(meetingCaptureActive ? Date.now() : null);
+    }
     if (wasActive || !meetingCaptureActive) return;
     (async () => {
       const history = conversationHistoryRef.current;
@@ -2098,6 +2131,7 @@ export const useCompletion = () => {
                 ...prev,
                 error: e.message || "An error occurred",
               }));
+              openToolbar();
             }
           } finally {
             // Only update loading state if this is still the current request
@@ -2130,6 +2164,7 @@ export const useCompletion = () => {
               : "An error occurred processing screenshot",
           isLoading: false,
         }));
+        openToolbar();
       }
     },
     [
@@ -2208,12 +2243,13 @@ export const useCompletion = () => {
 
   // Popover opens when there's content to show
   const isPopoverOpen =
-    state.isLoading ||
-    (!meetingPanelHidden &&
-      (state.response !== "" ||
-        state.error !== null ||
-        keepEngaged ||
-        hasMeetingTranscript));
+    toolbarOpen &&
+    (state.isLoading ||
+      (!meetingPanelHidden &&
+        (state.response !== "" ||
+          state.error !== null ||
+          keepEngaged ||
+          hasMeetingTranscript)));
 
   useEffect(() => {
     if (state.isLoading) setMeetingPanelHidden(false);
@@ -2239,15 +2275,15 @@ export const useCompletion = () => {
     // ORing it in would grow the 54px bar for a picker that is not even open.
     void calendarBlockPresent;
     resizeWindow(
-      isPopoverOpen ||
-        micOpen ||
-        messageHistoryOpen ||
-        isFilesPopoverOpen ||
-        isContactPickerOpen
+      toolbarOpen &&
+        (isPopoverOpen ||
+          messageHistoryOpen ||
+          isFilesPopoverOpen ||
+          isContactPickerOpen)
     );
   }, [
+    toolbarOpen,
     isPopoverOpen,
-    micOpen,
     messageHistoryOpen,
     resizeWindow,
     isFilesPopoverOpen,
@@ -2331,6 +2367,7 @@ export const useCompletion = () => {
 
   const captureScreenshot = useCallback(async () => {
     if (!handleScreenshotSubmit) return;
+    openToolbar();
 
     const config = screenshotConfigRef.current;
     screenshotInitiatedByThisContext.current = true;
@@ -2460,7 +2497,7 @@ export const useCompletion = () => {
 
   const toggleRecording = useCallback(() => {
     // DO NOT convert this to setEnableVAD(v => !v), however much
-    // react-hooks/exhaustive-deps wants you to given the [enableVAD, micOpen]
+    // react-hooks/exhaustive-deps wants you to given the [enableVAD]
     // deps below. Reading the render-time value is load-bearing: auto-record
     // (useMeetingAutoRecord) owns the mic while enableVAD is true, and a stale
     // updater would apply on top of auto-record's pending `true`, yield false,
@@ -2468,9 +2505,19 @@ export const useCompletion = () => {
     // can only ever write the value that is already committed - for a boolean,
     // either the stale value equals the committed one (the toggle is genuine) or
     // it differs and `!stale` IS the committed one - so ownership survives.
+    // Start direction only: without a speech provider nothing could transcribe,
+    // and the headless Audio no longer shows its configuration popover.
+    if (!enableVAD && !(meetwingsApiEnabled || selectedSttProvider?.provider)) {
+      openToolbar();
+      setState((prev) => ({ ...prev, error: "Configure speech provider first" }));
+      return;
+    }
     setEnableVAD(!enableVAD);
-    setMicOpen(!micOpen);
-  }, [enableVAD, micOpen]);
+  }, [enableVAD, meetwingsApiEnabled, selectedSttProvider?.provider]);
+
+  // Not a cleanup on the capture-edge effect: its deps can change mid-recording
+  // and the re-run returns early on wasActive, which would leave the clock blank.
+  useEffect(() => () => setManualStartedAt(null), []);
 
   // Cleanup abort controller on unmount
   useEffect(() => {
@@ -2634,8 +2681,6 @@ export const useCompletion = () => {
     setState,
     enableVAD,
     setEnableVAD,
-    micOpen,
-    setMicOpen,
     currentConversationId: state.currentConversationId,
     conversationHistory: state.conversationHistory,
     loadConversation,
@@ -2668,6 +2713,7 @@ export const useCompletion = () => {
     setKeepEngaged,
     setMeetingPanelHidden,
     recording: meetingCaptureActive,
+    toggleRecording,
     meetingTranscriptHidden,
     setMeetingTranscriptHidden,
     // Meeting Assist Mode

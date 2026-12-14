@@ -3,9 +3,9 @@ import { Button } from "@/components";
 /**
  * The undo affordance, in the 54px meeting bar.
  *
- * NOT a popover, and NOT in the expanded region: the window is 500px wide and
- * non-resizable (tauri.conf.json:17-22), resizeWindow changes HEIGHT only
- * (useWindow.ts:22), and the expanded region is Input.tsx's PopoverContent -
+ * NOT a popover, and NOT in the expanded region: the window is 320px wide closed
+ * (500 open) and non-resizable by hand (tauri.conf.json:17-22), resizeWindow sets
+ * both width and height, and the expanded region is Input.tsx's PopoverContent -
  * portaled out of <Completion />'s subtree, and closed on the pill-off path
  * (useCompletion.ts:1850) at the exact commit the hold begins.
  *

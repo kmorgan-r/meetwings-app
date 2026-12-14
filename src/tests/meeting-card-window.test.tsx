@@ -62,15 +62,20 @@ const mockEverything = () => {
       useTeamSync: () => {},
       useMeetingCardHost: real.useMeetingCardHost,
       useAutoRecordOffer: () => {},
+      useToolbarLifecycle: () => ({ escStep: () => {} }),
+      IDLE_LIFECYCLE_INPUT: {},
+      closeToolbar: vi.fn(),
+      resizeWindow: vi.fn(async () => {}),
     };
   });
   vi.doMock("@/pages/app/components", async () => {
     const { MeetingCard } = await import("@/pages/app/components/MeetingCard");
     return {
-      SystemAudio: () => null,
       Completion: () => null,
-      AudioVisualizer: () => null,
-      StatusIndicator: () => null,
+      RecordSlot: () => null,
+      StopButton: () => null,
+      ToolbarToggle: () => null,
+      RecordingClock: () => null,
       MinimizedPill: () => <div data-testid="minimized-pill-stub" />,
       MeetingCard,
     };
@@ -79,8 +84,8 @@ const mockEverything = () => {
     ErrorBoundary: ({ children }: any) => <>{children}</>,
   }));
   vi.doMock("lucide-react", () => ({
-    AlertCircle: () => null,
     Minimize2: () => null,
+    Settings: () => null,
   }));
 };
 
@@ -91,10 +96,11 @@ async function load() {
   mockEverything();
   const store = await import("@/lib/meeting-cards.store");
   const min = await import("@/lib/overlay-minimize.store");
+  const cap = await import("@/lib/overlay-capsule.store");
   const { default: App } = await import("@/pages/app");
   const { useMeetingCardHost } = await import("@/hooks/useMeetingCardHost");
   store.resetMeetingCardsForTests();
-  return { store, min, App, useMeetingCardHost };
+  return { store, min, cap, App, useMeetingCardHost };
 }
 
 const startRecording = (store: Awaited<ReturnType<typeof load>>["store"]) =>
@@ -116,25 +122,27 @@ afterEach(() => cleanup());
 
 describe("host: the card resizes the window", () => {
   it("expanded: a card resizes the bar window to include it", async () => {
-    const { store, useMeetingCardHost } = await load();
+    const { store, cap, useMeetingCardHost } = await load();
+    cap.setToolbarOpenFlag(true);
     renderHook(() => useMeetingCardHost("status-count"));
     startRecording(store);
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith(
-        "set_window_height",
+        "set_window_size",
         expect.objectContaining({ height: expandedHeight(store) })
       )
     );
   });
 
   it("an amber error that grows the card re-sizes the window", async () => {
-    const { store, useMeetingCardHost } = await load();
+    const { store, cap, useMeetingCardHost } = await load();
+    cap.setToolbarOpenFlag(true);
     renderHook(() => useMeetingCardHost("status-count"));
     act(() => store.showAmber({ variant: "reconnect", episode: 1 } as never));
     const before = expandedHeight(store);
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith(
-        "set_window_height",
+        "set_window_size",
         expect.objectContaining({ height: before })
       )
     );
@@ -144,7 +152,7 @@ describe("host: the card resizes the window", () => {
     expect(after).toBeGreaterThan(before);
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith(
-        "set_window_height",
+        "set_window_size",
         expect.objectContaining({ height: after })
       )
     );
@@ -159,7 +167,7 @@ describe("host: the card resizes the window", () => {
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("minimize_overlay", { ...size, restyle: true })
     );
-    expect(calls("set_window_height")).toHaveLength(0);
+    expect(calls("set_window_size")).toHaveLength(0);
     expect(min.getMinimized()).toBe(true);
   });
 });
@@ -200,7 +208,8 @@ describe("App: pill-size call sites are card-aware", () => {
   });
 
   it("card change during restore does not restyle", async () => {
-    const { store, min, App } = await load();
+    const { store, min, cap, App } = await load();
+    cap.setToolbarOpenFlag(true);
     const { resizeWindow, isAnyPopoverOpen } = await import("@/hooks/useWindow");
     min.setMinimized(true);
     render(
@@ -229,7 +238,7 @@ describe("App: pill-size call sites are card-aware", () => {
     const restyles = calls("minimize_overlay").filter(([, a]) => a?.restyle === true);
     expect(restyles.length).toBeLessThanOrEqual(1);
     expect(invokeMock).toHaveBeenLastCalledWith(
-      "set_window_height",
+      "set_window_size",
       expect.objectContaining({ height: expandedHeight(store) })
     );
   });

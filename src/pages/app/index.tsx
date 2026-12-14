@@ -1,11 +1,10 @@
-import { Card, Updater, DragButton, Button, WingIcon } from "@/components";
+import { Card, Updater, DragButton, Button } from "@/components";
 import {
-  SystemAudio,
   Completion,
-  AudioVisualizer,
-  StatusIndicator,
   MinimizedPill,
   MeetingCard,
+  RecordSlot,
+  ToolbarToggle,
 } from "./components";
 import {
   useApp,
@@ -14,13 +13,17 @@ import {
   useMeetingCardHost,
   useAutoRecordOffer,
   useTeamSync,
+  useToolbarLifecycle,
+  IDLE_LIFECYCLE_INPUT,
+  closeToolbar,
+  resizeWindow,
 } from "@/hooks";
 import { useApp as useAppContext } from "@/contexts";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ErrorBoundary } from "react-error-boundary";
 import { ErrorLayout } from "@/layouts";
-import { AlertCircle, Minimize2 } from "lucide-react";
+import { Minimize2, Settings } from "lucide-react";
 import { useEffect, useSyncExternalStore } from "react";
 import {
   getMinimized,
@@ -29,10 +32,22 @@ import {
   subscribeToMinimized,
 } from "@/lib/overlay-minimize.store";
 import { getMeetingCard, pillWindowSize } from "@/lib/meeting-cards.store";
+import { getToolbarOpen, subscribeToToolbarOpen } from "@/lib/overlay-capsule.store";
+import { cn } from "@/lib/utils";
 import { getCustomizableState, type OverlayPillStyle } from "@/lib/storage";
+
+const noop = () => {};
+
+// Setup incomplete: Completion is not mounted, so this keeps Esc and click-away
+// closing the toolbar. It renders only in that branch, never beside Completion's own.
+function SetupToolbarLifecycle() {
+  useToolbarLifecycle(IDLE_LIFECYCLE_INPUT);
+  return null;
+}
 
 const App = () => {
   const { isHidden, systemAudio } = useApp();
+  const toolbarOpen = useSyncExternalStore(subscribeToToolbarOpen, getToolbarOpen);
   const {
     isComplete: setupComplete,
     isLoading: setupLoading,
@@ -75,6 +90,8 @@ const App = () => {
     if (getMinimized()) return;
     const dims = pillWindowSize(pillStyle, getMeetingCard());
     setMinimized(true);
+    // resizeWindow is gated now, so this only clears the flag and runs the close handler.
+    closeToolbar();
     try {
       await invoke("minimize_overlay", {
         width: dims.width,
@@ -84,6 +101,8 @@ const App = () => {
     } catch (error) {
       console.error("Failed to minimize overlay:", error);
       setMinimized(false);
+      // The toolbar was closed above; put the window back to match.
+      void resizeWindow(false);
     }
   };
 
@@ -94,7 +113,7 @@ const App = () => {
   // full Card rendered into pill geometry, the MutationObserver stretched it
   // to the full bar width from the corner anchor, and the drag handle and minimize button
   // ended up off the right edge of the screen where nothing could reach them.
-  // Reading the flag back on mount is what closes that gap; `set_window_height`
+  // Reading the flag back on mount is what closes that gap; `set_window_size`
   // is gated in Rust too, so the observer cannot win the race while this
   // invoke is in flight.
   //
@@ -107,7 +126,11 @@ const App = () => {
   useEffect(() => {
     invoke<boolean>("is_overlay_minimized")
       .then((isMinimized) => {
-        if (!isMinimized) return;
+        if (!isMinimized) {
+          // A reload leaves the window at whatever size it had; the flag says closed.
+          void resizeWindow(false);
+          return;
+        }
         setMinimized(true);
         const style = getCustomizableState().overlayPill.style;
         const dims = pillWindowSize(style, getMeetingCard());
@@ -196,100 +219,73 @@ const App = () => {
               the bar moves down by the card's height while one shows. */}
           {card && (
             <div className="mb-2">
-              <MeetingCard card={card} />
+              <MeetingCard card={card} compact={!toolbarOpen} />
             </div>
           )}
           <Card className="w-full flex flex-row items-center gap-2 p-2">
-            {/* Setup Required Message (suppressed until setup status settles) */}
             {!setupLoading && !setupComplete && (
-              <div className="flex flex-1 items-center gap-3 px-2">
-                <AlertCircle className="h-5 w-5 text-yellow-500 flex-shrink-0" />
-                <div className="flex flex-col min-w-0">
-                  <span className="text-sm font-medium text-foreground">
-                    Setup Required
-                  </span>
-                  <span className="text-xs text-muted-foreground truncate">
-                    {!aiConfigured && !sttConfigured
+              <>
+                <SetupToolbarLifecycle />
+                <RecordSlot
+                  recording={false}
+                  onToggle={noop}
+                  disabledReason={
+                    !aiConfigured && !sttConfigured
                       ? "Configure & verify AI + Speech providers"
                       : !aiConfigured
                       ? "Configure & verify AI provider"
                       : !sttConfigured
                       ? "Configure & verify Speech-to-Text"
-                      : "Verify your API connections"}
-                  </span>
-                </div>
+                      : "Verify your API connections"
+                  }
+                />
                 <Button
                   size="sm"
                   variant="outline"
-                  className="ml-auto flex-shrink-0"
+                  className="min-w-0 truncate"
                   onClick={openDashboard}
                 >
-                  Open Setup
+                  Open setup
                 </Button>
-              </div>
+                <ToolbarToggle />
+              </>
             )}
 
-            {/* Normal UI when setup is complete */}
             {!setupLoading && setupComplete && (
               <>
-                <SystemAudio {...systemAudio} />
-                {systemAudio?.capturing ? (
-                  <div className="flex flex-row items-center gap-2 justify-between w-full">
-                    <div className="flex flex-1 items-center gap-2">
-                      <AudioVisualizer
-                        stream={systemAudio?.stream}
-                        isRecording={systemAudio?.capturing}
-                      />
-                    </div>
-                    <div className="flex !w-fit items-center gap-2">
-                      <StatusIndicator
-                        setupRequired={systemAudio.setupRequired}
-                        error={systemAudio.error}
-                        isProcessing={systemAudio.isProcessing}
-                        isAIProcessing={systemAudio.isAIProcessing}
-                        capturing={systemAudio.capturing}
-                      />
-                    </div>
-                  </div>
-                ) : null}
-
-                {/* flex-1 min-w-0, not w-full: the toolbar takes what the
-                    window controls leave, and the contact picker truncates.
-                    At min-content (meeting badge + a conversation's input
-                    padding) the row is wider than the 500px window, and
-                    overflow-hidden then clipped the LAST child: Minimize. */}
-                <div
-                  className={`${
-                    systemAudio?.capturing
-                      ? "hidden w-full fade-out transition-all duration-300"
-                      : "flex-1 min-w-0 flex flex-row gap-1 items-center"
-                  }`}
-                >
+                {/* flex-1 min-w-0: the capsule takes what the window controls
+                    leave, and the contact chip truncates. */}
+                <div className="flex-1 min-w-0 flex flex-row gap-1 items-center">
                   <Completion isHidden={isHidden} systemAudio={systemAudio} />
+                </div>
+                <div className={cn(!toolbarOpen && "hidden")}>
                   <Button
                     size={"icon"}
                     className="cursor-pointer"
                     title="Open Settings"
+                    aria-label="Open settings"
                     onClick={openDashboard}
                   >
-                    <WingIcon className="h-4 w-4" />
+                    <Settings className="h-4 w-4" />
                   </Button>
                 </div>
               </>
             )}
 
-            <Updater />
-            <DragButton />
-            <Button
-              size={"icon"}
-              className="cursor-pointer"
-              title="Minimize"
-              aria-label="Minimize overlay"
-              data-overlay-minimize-control="true"
-              onClick={handleMinimize}
-            >
-              <Minimize2 className="h-4 w-4" />
-            </Button>
+            <div className={cn("flex flex-row items-center gap-2", !toolbarOpen && "hidden")}>
+              <Updater />
+              <DragButton />
+              <Button
+                size={"icon"}
+                className="cursor-pointer"
+                title="Minimize"
+                aria-label="Minimize overlay"
+                data-overlay-minimize-control="true"
+                onClick={handleMinimize}
+              >
+                <Minimize2 className="h-4 w-4" />
+              </Button>
+            </div>
           </Card>
         </div>
         {/* Compact card above the pill. The window grows upward from the

@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from "react";
-import { useWindowResize, useGlobalShortcuts } from ".";
 import { invoke } from "@tauri-apps/api/core";
+import { resizeWindow } from "./useWindow";
 import { listen } from "@tauri-apps/api/event";
 import { useApp } from "@/contexts";
 import { fetchSTT, fetchAIResponse, chatMessagesToTranscriptEntries, ensureMeetingSummary, MIN_PERSIST_ENTRIES } from "@/lib/functions";
@@ -73,8 +73,6 @@ export interface ChatConversation {
 export type useSystemAudioType = ReturnType<typeof useSystemAudio>;
 
 export function useSystemAudio() {
-  const { resizeWindow } = useWindowResize();
-  const globalShortcuts = useGlobalShortcuts();
   const [isPopoverOpen, setIsPopoverOpen] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -734,25 +732,13 @@ export function useSystemAudio() {
       !!lastAIResponse ||
       !!error;
     setIsPopoverOpen(shouldOpenPopover);
-    resizeWindow(shouldOpenPopover);
   }, [
     capturing,
     setupRequired,
     isAIProcessing,
     lastAIResponse,
     error,
-    resizeWindow,
   ]);
-
-  useEffect(() => {
-    globalShortcuts.registerSystemAudioCallback(async () => {
-      if (capturing) {
-        await stopCapture();
-      } else {
-        await startCapture();
-      }
-    });
-  }, [startCapture, stopCapture]);
 
   // Manage microphone stream for audio visualizer
   useEffect(() => {
@@ -1005,7 +991,7 @@ export function useSystemAudio() {
     contextContent,
     setContextContent: updateContextContent,
     startNewConversation,
-    // Window resize
+    // Module-level, not useWindowResize(): speech/* still reads it from here.
     resizeWindow,
     quickActions,
     addQuickAction,

@@ -34,7 +34,6 @@ vi.mock("@/contexts", () => ({
 }));
 vi.mock("@/hooks", () => ({
   useWindowResize: () => ({ resizeWindow: vi.fn() }),
-  useGlobalShortcuts: () => ({ registerSystemAudioCallback: vi.fn() }),
 }));
 vi.mock("@tauri-apps/api/core", async () => ({
   invoke: mocks.invoke,

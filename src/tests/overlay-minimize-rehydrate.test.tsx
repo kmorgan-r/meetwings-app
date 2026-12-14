@@ -45,18 +45,19 @@ const mockAppPage = () => {
     WingIcon: () => null,
   }));
   vi.doMock("@/pages/app/components", () => ({
-    SystemAudio: () => null,
     Completion: () => <div data-testid="completion-stub" />,
-    AudioVisualizer: () => null,
-    StatusIndicator: () => null,
     MinimizedPill: () => <div data-testid="minimized-pill-stub" />,
+    RecordSlot: () => null,
+    StopButton: () => null,
+    ToolbarToggle: () => null,
+    RecordingClock: () => null,
   }));
   vi.doMock("react-error-boundary", () => ({
     ErrorBoundary: ({ children }: any) => <>{children}</>,
   }));
   vi.doMock("lucide-react", () => ({
-    AlertCircle: () => null,
     Minimize2: () => null,
+    Settings: () => null,
   }));
   vi.doMock("@/hooks", () => ({
     useApp: () => ({ isHidden: false, systemAudio: { capturing: false } }),
@@ -70,6 +71,10 @@ const mockAppPage = () => {
     useTeamSync: () => {},
     useMeetingCardHost: () => null,
     useAutoRecordOffer: () => {},
+    useToolbarLifecycle: () => ({ escStep: () => {} }),
+    IDLE_LIFECYCLE_INPUT: {},
+    closeToolbar: vi.fn(),
+    resizeWindow: vi.fn(async () => {}),
   }));
 };
 

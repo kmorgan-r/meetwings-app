@@ -10,9 +10,9 @@ export const PILL_DIMENSIONS: Record<
   OverlayPillStyle,
   { width: number; height: number }
 > = {
-  "status-count": { width: 180, height: 40 },
+  "status-count": { width: 260, height: 40 },
   "icon-only": { width: 84, height: 52 },
-  "status-last-line": { width: 352, height: 48 },
+  "status-last-line": { width: 432, height: 48 },
 };
 
 /**
@@ -20,16 +20,11 @@ export const PILL_DIMENSIONS: Record<
  * (see the spec's "Pill data source"); read by MinimizedPill through
  * useSyncExternalStore.
  *
- * `status` mirrors the system-audio capture (the headphones button), while
  * `recording` mirrors the meeting session (`meetingAssistMode && enableVAD`).
- * Two different subsystems, so the record button reads `recording` and never
- * infers it from `status` - an errored capture would otherwise mask a healthy
- * meeting.
  */
 export interface OverlayPillData {
   segmentCount: number;
   lastLine: string;
-  status: "capturing" | "error" | "idle";
   recording: boolean;
 }
 
@@ -67,7 +62,6 @@ export const subscribeToMinimized = (listener: () => void): (() => void) => {
 const INITIAL_PILL_DATA: OverlayPillData = {
   segmentCount: 0,
   lastLine: "",
-  status: "idle",
   recording: false,
 };
 

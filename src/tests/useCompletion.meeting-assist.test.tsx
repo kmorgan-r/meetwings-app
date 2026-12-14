@@ -3,6 +3,8 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { useCompletion } from "@/hooks/useCompletion";
+import { openToolbar } from "@/hooks/useWindow";
+import { resetOverlayCapsuleForTests } from "@/lib/overlay-capsule.store";
 import { NEW_CONVERSATION_GAP_MS, STORAGE_KEYS } from "@/config/constants";
 import {
   appendMessagesToConversation,
@@ -37,6 +39,8 @@ const APP_CONTEXT = {
   systemPrompt: "",
   screenshotConfiguration: { enabled: false, mode: "manual" },
   setScreenshotConfiguration: vi.fn(),
+  selectedSttProvider: { provider: "openai" },
+  meetwingsApiEnabled: false,
 };
 vi.mock("@/contexts", () => ({ useApp: () => APP_CONTEXT }));
 
@@ -55,8 +59,12 @@ vi.mock("@/hooks", () => ({
 // the currently-held `resizeWindow` reference would silently see nothing.
 // One stable instance is required to assert on it at all.
 const resizeWindow = vi.hoisted(() => vi.fn(async () => {}));
-vi.mock("@/hooks/useWindow", () => ({
+vi.mock("@/hooks/useWindow", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useWindow")>()),
   useWindowResize: () => ({ resizeWindow }),
+}));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ label: "main", setFocus: vi.fn(async () => {}) }),
 }));
 
 vi.mock("@/lib", () => {
@@ -183,6 +191,19 @@ describe("useCompletion meeting assist mode", () => {
     vi.mocked(localStorage.getItem).mockReturnValue("false");
     const { result } = renderHook(() => useCompletion());
     expect(result.current.meetingAssistMode).toBe(true);
+  });
+
+  it("a transcript line does not open the panel while the toolbar is closed", () => {
+    resetOverlayCapsuleForTests();
+    const { result } = renderHook(() => useCompletion());
+    act(() => {
+      result.current.addMeetingTranscript("First segment");
+    });
+    expect(result.current.meetingTranscript).toHaveLength(1);
+    expect(result.current.isPopoverOpen).toBe(false);
+    act(() => openToolbar());
+    expect(result.current.isPopoverOpen).toBe(true);
+    resetOverlayCapsuleForTests();
   });
 
   it("returns no meeting-mode setter", () => {

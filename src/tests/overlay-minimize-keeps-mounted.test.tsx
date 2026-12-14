@@ -79,6 +79,7 @@ const hooksBarrelStub = async (
       return {
         meetingTranscript: transcriptSeed,
         currentMeetingTranscript: transcriptSeed,
+        recording: false,
         meetingAssistMode: true,
         isContactPickerOpen: false,
         setIsContactPickerOpen: vi.fn(),
@@ -211,9 +212,6 @@ const mockEverything = () => {
     const actual = await importOriginal<Record<string, unknown>>();
     return {
       ...actual,
-      SystemAudio: () => null,
-      AudioVisualizer: () => null,
-      StatusIndicator: () => null,
       MinimizedPill: () => <div data-testid="minimized-pill-stub" />,
     };
   });
@@ -235,9 +233,16 @@ const mockEverything = () => {
   vi.doMock("react-error-boundary", () => ({
     ErrorBoundary: ({ children }: any) => <>{children}</>,
   }));
-  vi.doMock("lucide-react", () => ({
-    AlertCircle: () => null,
+  vi.doMock("lucide-react", async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
     Minimize2: () => null,
+    Settings: () => null,
+  }));
+  vi.doMock("@tauri-apps/api/webviewWindow", () => ({
+    getCurrentWebviewWindow: () => ({
+      setFocus: async () => {},
+      onFocusChanged: async () => () => {},
+    }),
   }));
 };
 
@@ -280,7 +285,8 @@ describe("minimize keeps the overlay mounted (hide, do not swap)", () => {
     expect(completionMountSpy).toHaveBeenCalledTimes(1);
     expect(getPillData().segmentCount).toBe(2);
     expect(getPillData().lastLine).toBe("second segment");
-    expect(getPillData().status).toBe("capturing");
+    // The pill dot follows the recording, not system audio.
+    expect(getPillData().recording).toBe(false);
 
     // Minimize: the Card hides, the pill renders, Completion STAYS mounted.
     setMinimized(true);
@@ -324,7 +330,7 @@ describe("minimize keeps the overlay mounted (hide, do not swap)", () => {
     await userEvent.click(screen.getByTitle("Minimize"));
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("minimize_overlay", {
-        width: 180,
+        width: 260,
         height: 40,
         restyle: false,
       });

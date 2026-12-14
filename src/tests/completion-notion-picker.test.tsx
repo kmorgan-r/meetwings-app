@@ -12,8 +12,11 @@ async function renderCompletion(setup: { notion: boolean | null; odoo: string | 
   const toggle = vi.fn();
 
   vi.doMock("@/hooks", () => ({
+    useToolbarLifecycle: () => ({ escStep: vi.fn() }),
     useCompletion: () => ({
       enableVAD: false,
+      recording: false,
+      toggleRecording: vi.fn(),
       setEnableVAD: vi.fn(),
       meetingAssistMode: false,
       meetingTranscript: [],

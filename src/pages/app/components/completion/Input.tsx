@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Loader2, MessageSquare, XIcon } from "lucide-react";
 import {
   Popover,
@@ -19,6 +19,7 @@ import { ActiveModels } from "./ActiveModels";
 import { UseQuickActionsReturn } from "@/hooks/useQuickActions";
 import { useApp } from "@/contexts";
 import { cn } from "@/lib/utils";
+import { getFileDialogOpen, subscribeToFileDialogOpen } from "@/lib/overlay-capsule.store";
 
 /** Empty and blurred this long before the Ask box folds. Longer than the
  *  100 ms post-answer re-focus in useCompletion, so that re-focus wins. */
@@ -29,6 +30,10 @@ interface InputProps extends UseCompletionReturn {
   askExpanded: boolean;
   onAskExpand: () => void;
   onAskCollapse: () => void;
+  /** Esc inside the answer popover: one step of the toolbar lifecycle. */
+  onEscapeStep: () => void;
+  /** Screenshot and attach, shown at the right end of the expanded field. */
+  askTools?: ReactNode;
   quickActions?: UseQuickActionsReturn;
   onQuickActionClick?: (action: string) => void;
   /** Meetwings Cloud is answering, so its models are not the selected ones */
@@ -59,8 +64,11 @@ export const Input = ({
   askExpanded,
   onAskExpand,
   onAskCollapse,
+  onEscapeStep,
+  askTools,
   isContactPickerOpen,
   isFilesPopoverOpen,
+  isScreenshotLoading,
   keepEngaged,
   setKeepEngaged,
   setMeetingPanelHidden,
@@ -79,6 +87,10 @@ export const Input = ({
 }: InputProps) => {
   const { sttTranslationEnabled } = useApp();
   const [focused, setFocused] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  // The native file dialog blurs the window. Folding then would move Files out
+  // of askTools, remounting it and orphaning the input whose onChange must fire.
+  const fileDialogOpen = useSyncExternalStore(subscribeToFileDialogOpen, getFileDialogOpen);
 
   // Fold back to the icon once the box is empty, unfocused and idle. The
   // re-check at fire time lets a re-focus that landed meanwhile win.
@@ -88,6 +100,8 @@ export const Input = ({
       input ||
       focused ||
       isLoading ||
+      isScreenshotLoading ||
+      fileDialogOpen ||
       messageHistoryOpen ||
       isContactPickerOpen ||
       isFilesPopoverOpen
@@ -95,7 +109,7 @@ export const Input = ({
       return;
     }
     const t = setTimeout(() => {
-      if (document.activeElement !== inputRef.current) onAskCollapse();
+      if (!containerRef.current?.contains(document.activeElement)) onAskCollapse();
     }, ASK_COLLAPSE_DEBOUNCE_MS);
     return () => clearTimeout(t);
   }, [
@@ -103,10 +117,11 @@ export const Input = ({
     input,
     focused,
     isLoading,
+    isScreenshotLoading,
+    fileDialogOpen,
     messageHistoryOpen,
     isContactPickerOpen,
     isFilesPopoverOpen,
-    inputRef,
     onAskCollapse,
   ]);
 
@@ -140,7 +155,14 @@ export const Input = ({
   const xHidesPanel = !isLoading && meetingAssistMode && meetingTranscript.length > 0;
 
   return (
-    <div className={cn("relative", askExpanded && "flex-1")}>
+    <div
+      ref={containerRef}
+      className={cn("relative", askExpanded && "flex-1 min-w-0 flex items-center gap-1")}
+      onFocus={() => setFocused(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false);
+      }}
+    >
       <Popover
         open={isPopoverOpen}
         onOpenChange={(open) => {
@@ -160,13 +182,11 @@ export const Input = ({
         }}
       >
         <PopoverTrigger asChild className="!border-none !bg-transparent">
-          <div className="relative select-none">
+          <div className={cn("relative select-none", askExpanded && "flex-1 min-w-0")}>
             {askExpanded ? (
               <InputComponent
                 ref={attachInput}
                 autoFocus
-                onFocus={() => setFocused(true)}
-                onBlur={() => setFocused(false)}
                 placeholder="Ask me anything..."
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
@@ -225,6 +245,7 @@ export const Input = ({
             )}
           </div>
         </PopoverTrigger>
+        {askExpanded && askTools}
 
         {/* Response Panel */}
         <PopoverContent
@@ -233,6 +254,10 @@ export const Input = ({
           className="w-screen p-0 border shadow-lg overflow-hidden flex flex-col h-[calc(100vh-4rem)]"
           sideOffset={8}
           onOpenAutoFocus={(e) => e.preventDefault()}
+          onEscapeKeyDown={(e) => {
+            e.preventDefault();
+            onEscapeStep();
+          }}
         >
           <div className="flex items-center justify-between gap-2 px-4 py-2 border-b bg-muted/30">
             <div className="flex flex-row gap-2 items-center min-w-0">

@@ -46,18 +46,19 @@ const mockAppPage = () => {
     WingIcon: () => null,
   }));
   vi.doMock("@/pages/app/components", () => ({
-    SystemAudio: () => null,
     Completion: () => <div data-testid="completion-stub" />,
-    AudioVisualizer: () => null,
-    StatusIndicator: () => null,
     MinimizedPill: () => <div data-testid="minimized-pill-stub" />,
+    RecordSlot: () => null,
+    StopButton: () => null,
+    ToolbarToggle: () => null,
+    RecordingClock: () => null,
   }));
   vi.doMock("react-error-boundary", () => ({
     ErrorBoundary: ({ children }: any) => <>{children}</>,
   }));
   vi.doMock("lucide-react", () => ({
-    AlertCircle: () => null,
     Minimize2: () => null,
+    Settings: () => null,
   }));
 };
 
@@ -74,6 +75,10 @@ const mockHooks = (isHidden: boolean) => {
     useTeamSync: () => {},
     useMeetingCardHost: () => null,
     useAutoRecordOffer: () => {},
+    useToolbarLifecycle: () => ({ escStep: () => {} }),
+    IDLE_LIFECYCLE_INPUT: {},
+    closeToolbar: vi.fn(),
+    resizeWindow: vi.fn(async () => {}),
   }));
 };
 
@@ -154,7 +159,7 @@ describe("minimize button (gate ordering, per the spec)", () => {
     // the await (the MutationObserver stomp) is swallowed.
     expect(getMinimized()).toBe(true);
     expect(invokeMock).toHaveBeenCalledWith("minimize_overlay", {
-      width: 180,
+      width: 260,
       height: 40,
       restyle: false,
     });
@@ -194,7 +199,7 @@ describe("minimize button (gate ordering, per the spec)", () => {
         invokeMock.mock.calls.filter(([cmd]) => cmd === "minimize_overlay")
       ).toHaveLength(1);
       expect(invokeMock).toHaveBeenCalledWith("minimize_overlay", {
-        width: 180,
+        width: 260,
         height: 40,
         restyle: false,
       });
@@ -220,6 +225,9 @@ describe("minimize button (gate ordering, per the spec)", () => {
 
     await userEvent.click(screen.getByTitle("Minimize"));
     await waitFor(() => expect(getMinimized()).toBe(false));
+    // The toolbar was closed before the invoke; the window must follow, not stay wide.
+    const { resizeWindow } = await import("@/hooks");
+    expect(resizeWindow).toHaveBeenCalledWith(false);
     consoleError.mockRestore();
   });
 });

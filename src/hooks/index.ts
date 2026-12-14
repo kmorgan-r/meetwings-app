@@ -34,3 +34,4 @@ export * from "./useGoogleMeetingCapture";
 export * from "./usePillRecordAction";
 export * from "./useTeamSync";
 export * from "./useTeamState";
+export * from "./useToolbarLifecycle";

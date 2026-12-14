@@ -14,7 +14,7 @@
     "windows": [
       {
         "title": "Meetwings - Your Invisible AI Wingman",
-        "width": 500,
+        "width": 320,
         "height": 54,
         "decorations": false,
         "transparent": true,

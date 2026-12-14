@@ -16,7 +16,7 @@ import {
 describe("overlay-minimize store", () => {
   beforeEach(() => {
     setMinimized(false);
-    setPillData({ segmentCount: 0, lastLine: "", status: "idle", recording: false });
+    setPillData({ segmentCount: 0, lastLine: "", recording: false });
     setPillActions({ toggleRecording: null });
     vi.clearAllMocks();
   });
@@ -65,7 +65,6 @@ describe("overlay-minimize store", () => {
     const next = {
       segmentCount: 3,
       lastLine: "hello",
-      status: "capturing" as const,
       recording: true,
     };
     setPillData(next);
@@ -75,9 +74,9 @@ describe("overlay-minimize store", () => {
   });
 
   it("exports the spec's pill dimensions for all three styles", () => {
-    expect(PILL_DIMENSIONS["status-count"]).toEqual({ width: 180, height: 40 });
+    expect(PILL_DIMENSIONS["status-count"]).toEqual({ width: 260, height: 40 });
     expect(PILL_DIMENSIONS["icon-only"]).toEqual({ width: 84, height: 52 });
-    expect(PILL_DIMENSIONS["status-last-line"]).toEqual({ width: 352, height: 48 });
+    expect(PILL_DIMENSIONS["status-last-line"]).toEqual({ width: 432, height: 48 });
   });
 
   it("pill actions: start out unregistered", () => {

@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import {
   Popover,
   PopoverContent,
@@ -8,6 +8,7 @@ import { Button, ScrollArea } from "@/components";
 import { PaperclipIcon, XIcon, PlusIcon, TrashIcon } from "lucide-react";
 import { UseCompletionReturn } from "@/types";
 import { MAX_FILES } from "@/config";
+import { setFileDialogOpen } from "@/lib/overlay-capsule.store";
 
 export const Files = ({
   attachedFiles,
@@ -20,8 +21,21 @@ export const Files = ({
 }: UseCompletionReturn) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handleAddMoreClick = () => {
+  // A native dialog blurs the window; the lifecycle must not read that as click-away.
+  const clickFileInput = () => {
+    setFileDialogOpen(true);
     fileInputRef.current?.click();
+  };
+
+  useEffect(() => {
+    const input = fileInputRef.current;
+    const clear = () => setFileDialogOpen(false);
+    input?.addEventListener("cancel", clear);
+    return () => input?.removeEventListener("cancel", clear);
+  }, []);
+
+  const handleAddMoreClick = () => {
+    clickFileInput();
   };
 
   const canAddMore = attachedFiles.length < MAX_FILES;
@@ -35,7 +49,7 @@ export const Files = ({
             onClick={() => {
               if (attachedFiles.length === 0) {
                 // If no files, directly open file picker
-                fileInputRef.current?.click();
+                clickFileInput();
               } else {
                 // If files exist, show popover
                 setIsFilesPopoverOpen(true);
@@ -150,7 +164,10 @@ export const Files = ({
         type="file"
         multiple
         accept="image/*"
-        onChange={handleFileSelect}
+        onChange={(e) => {
+          setFileDialogOpen(false);
+          handleFileSelect(e);
+        }}
         className="hidden"
       />
     </div>

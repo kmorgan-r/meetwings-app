@@ -8,7 +8,6 @@ const globalEventListeners: {
   focus?: UnlistenFn;
   audio?: UnlistenFn;
   screenshot?: UnlistenFn;
-  systemAudio?: UnlistenFn;
   customShortcut?: UnlistenFn;
   registrationError?: UnlistenFn;
 } = {};
@@ -20,7 +19,6 @@ export const useGlobalShortcuts = () => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const audioCallbackRef = useRef<(() => void) | null>(null);
   const screenshotCallbackRef = useRef<(() => void) | null>(null);
-  const systemAudioCallbackRef = useRef<(() => void) | null>(null);
   const customShortcutCallbacksRef = useRef<Map<string, () => void>>(new Map());
 
   const checkShortcutsRegistered = useCallback(async (): Promise<boolean> => {
@@ -77,11 +75,6 @@ export const useGlobalShortcuts = () => {
     []
   );
 
-  // Register system audio callback
-  const registerSystemAudioCallback = useCallback((callback: () => void) => {
-    systemAudioCallbackRef.current = callback;
-  }, []);
-
   // Register custom shortcut callback
   const registerCustomShortcutCallback = useCallback(
     (actionId: string, callback: () => void) => {
@@ -119,13 +112,6 @@ export const useGlobalShortcuts = () => {
             globalEventListeners.screenshot();
           } catch (error) {
             console.warn("Error cleaning up screenshot listener:", error);
-          }
-        }
-        if (globalEventListeners.systemAudio) {
-          try {
-            globalEventListeners.systemAudio();
-          } catch (error) {
-            console.warn("Error cleaning up system audio listener:", error);
           }
         }
         if (globalEventListeners.customShortcut) {
@@ -199,14 +185,6 @@ export const useGlobalShortcuts = () => {
         });
         globalEventListeners.screenshot = unlistenScreenshot;
 
-        // Listen for system audio toggle event
-        const unlistenSystemAudio = await listen("toggle-system-audio", () => {
-          if (systemAudioCallbackRef.current) {
-            systemAudioCallbackRef.current();
-          }
-        });
-        globalEventListeners.systemAudio = unlistenSystemAudio;
-
         // Listen for custom shortcut events
         const unlistenCustomShortcut = await listen<{ action: string }>(
           "custom-shortcut-triggered",
@@ -249,7 +227,6 @@ export const useGlobalShortcuts = () => {
     registerInputRef,
     registerAudioCallback,
     registerScreenshotCallback,
-    registerSystemAudioCallback,
     registerCustomShortcutCallback,
     unregisterCustomShortcutCallback,
   };

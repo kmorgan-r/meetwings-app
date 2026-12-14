@@ -89,10 +89,11 @@ const mockAppRenderDeps = () => {
     WingIcon: () => null,
   }));
   vi.doMock("@/pages/app/components", () => ({
-    SystemAudio: () => null,
     Completion: () => null,
-    AudioVisualizer: () => null,
-    StatusIndicator: () => null,
+    RecordSlot: () => null,
+    StopButton: () => null,
+    ToolbarToggle: () => null,
+    RecordingClock: () => null,
   }));
   // Must be thenable: the app page reads is_overlay_minimized on mount and
   // chains off the result. A bare vi.fn() returns undefined and throws
@@ -102,8 +103,12 @@ const mockAppRenderDeps = () => {
   vi.doMock("react-error-boundary", () => ({
     ErrorBoundary: ({ children }: any) => <>{children}</>,
   }));
-  // App imports AlertCircle and Minimize2 (minimize-to-pill button); stub both.
-  vi.doMock("lucide-react", () => ({ AlertCircle: () => null, Minimize2: () => null }));
+  // App imports Minimize2 (minimize-to-pill button) and Settings; stub both.
+  vi.doMock("lucide-react", async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
+    Minimize2: () => null,
+    Settings: () => null,
+  }));
 };
 
 // F29 - the hook mount site. Without this, deleting the useMeetingDetection()
@@ -131,6 +136,10 @@ describe("app page mounts the detection hook", () => {
       useApp: () => ({ isHidden: false, systemAudio: {} }),
       useMeetingCardHost: () => null,
       useAutoRecordOffer: () => {},
+      useToolbarLifecycle: () => ({ escStep: () => {} }),
+      IDLE_LIFECYCLE_INPUT: {},
+      closeToolbar: vi.fn(),
+      resizeWindow: vi.fn(async () => {}),
       useSetupStatus: () => ({
         isComplete: true,
         isLoading: false,
@@ -175,6 +184,7 @@ describe("<Completion /> mounts the auto-record hook", () => {
       useOdooSetupState: () => null,
     }));
     vi.doMock("@/hooks", () => ({
+      useToolbarLifecycle: () => ({ escStep: () => {} }),
       useNotionPick: () => ({ picked: false, pickedRef: { current: false }, sourceRef: { current: "hand" }, toggle: vi.fn(), clear: vi.fn() }),
       useCompletion: () => ({
         enableVAD: false,
@@ -350,6 +360,7 @@ describe("<Completion /> mounts the auto-record hook", () => {
       useOdooSetupState: () => null,
     }));
     vi.doMock("@/hooks", () => ({
+      useToolbarLifecycle: () => ({ escStep: () => {} }),
       useNotionPick: () => ({ picked: false, pickedRef: { current: false }, sourceRef: { current: "hand" }, toggle: vi.fn(), clear: vi.fn() }),
       useCompletion: () => ({
         enableVAD: false,
@@ -505,6 +516,7 @@ describe("<Completion /> mounts the auto-record hook", () => {
       useOdooSetupState: () => null,
     }));
     vi.doMock("@/hooks", () => ({
+      useToolbarLifecycle: () => ({ escStep: () => {} }),
       useNotionPick: () => ({ picked: false, pickedRef: { current: false }, sourceRef: { current: "hand" }, toggle: vi.fn(), clear: vi.fn() }),
       useCompletion: () => ({
         enableVAD: false,
@@ -634,6 +646,10 @@ describe("<Completion /> mounts the auto-record hook", () => {
       useApp: () => ({ isHidden: false, systemAudio: { capturing: false } }),
       useMeetingCardHost: () => null,
       useAutoRecordOffer: () => {},
+      useToolbarLifecycle: () => ({ escStep: () => {} }),
+      IDLE_LIFECYCLE_INPUT: {},
+      closeToolbar: vi.fn(),
+      resizeWindow: vi.fn(async () => {}),
       useSetupStatus: () => ({
         isComplete: true,
         isLoading: false,

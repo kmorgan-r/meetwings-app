@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   useCalendarProposal,
@@ -11,12 +11,17 @@ import {
   useOdooTarget,
   usePillRecordAction,
   useQuickActions,
+  useToolbarLifecycle,
   type MeetingAutoRecordAudio,
 } from "@/hooks";
 import { useNotionConfigured, useOdooSetupState } from "@/hooks/useNotionConfigured";
 import { useApp } from "@/contexts";
 import { shouldUseMeetwingsAPI } from "@/lib";
-import { setPillData } from "@/lib/overlay-minimize.store";
+import { openToolbar } from "@/hooks/useWindow";
+import { getToolbarOpen, subscribeToToolbarOpen } from "@/lib/overlay-capsule.store";
+import { getMinimized, setPillData } from "@/lib/overlay-minimize.store";
+import { cn } from "@/lib/utils";
+import { RecordSlot, StopButton, ToolbarToggle } from "../capsule";
 import { Screenshot } from "./Screenshot";
 import { Files } from "./Files";
 import { Audio } from "./Audio";
@@ -220,10 +225,9 @@ export const Completion = ({
   // spec's "Hide, do not swap"), so this data cannot flow through props or
   // context — it is pushed up into the module store the resize gate reads.
   // Three scalars, one-way, written from one place; the transcript itself is
-  // never duplicated into the store. Keyed on the transcript AND the status
-  // inputs: capture can start/stop while minimized (the dashboard can flip it
-  // cross-window), which changes no transcript entry but must still update
-  // the pill's status dot.
+  // never duplicated into the store. Keyed on the transcript AND recording:
+  // capture can start/stop while minimized, which changes no transcript entry
+  // but must still update the pill's recording state.
   useEffect(() => {
     // This conversation's lines, like the panel, not every meeting since launch.
     const lines = completion.currentMeetingTranscript;
@@ -231,36 +235,23 @@ export const Completion = ({
     setPillData({
       segmentCount: lines.length,
       lastLine: lastEntry?.original ?? "",
-      status: systemAudio.error
-        ? "error"
-        : systemAudio.capturing
-          ? "capturing"
-          : "idle",
-      // The MEETING session, deliberately not derived from `status` above:
-      // that mirrors the transcribing pipeline's own capture (the headphones
-      // button), a different subsystem, and its `error` would mask a healthy
-      // meeting. Same pair useMeetingAudio is gated on (Audio.tsx:124).
       recording: completion.recording,
     });
-  }, [
-    completion.currentMeetingTranscript,
-    completion.recording,
-    systemAudio.error,
-    systemAudio.capturing,
-  ]);
+  }, [completion.currentMeetingTranscript, completion.recording]);
 
   // The pill's outbound half: start/stop a meeting without expanding first.
   // Mounted HERE for the same reason useMeetingAutoRecord is - it needs
   // meetingAssistMode and enableVAD, which useCompletion owns.
   //
-  // canRecord is Audio.tsx:142's `canUseVoice`, repeated rather than lifted:
-  // the mic button there and this one must agree, and the condition is one
-  // boolean. Opening the mic without a provider that can transcribe turns the
+  // canRecord mirrors toggleRecording's start guard (a speech provider or the
+  // Meetwings API), repeated rather than lifted: the two must agree, and the
+  // condition is one boolean. Opening the mic without a provider that can transcribe turns the
   // pill red and collects nothing.
+  const canRecord = Boolean(meetwingsApiEnabled || selectedSttProvider.provider);
   usePillRecordAction({
     recording: completion.recording,
     setEnableVAD: completion.setEnableVAD,
-    canRecord: Boolean(meetwingsApiEnabled || selectedSttProvider.provider),
+    canRecord,
   });
 
   // Use meeting-aware quick action handler when in Meeting Assist Mode
@@ -285,7 +276,15 @@ export const Completion = ({
     setIsFilesPopoverOpen(false);
     setAskExpanded(true);
   }, [setIsContactPickerOpen, setIsFilesPopoverOpen]);
-  const collapseAsk = useCallback(() => setAskExpanded(false), []);
+  // The pickers' triggers unmount with the capsule row's layout change; clear
+  // their controlled flags first so neither is stranded open.
+  const collapseAsk = useCallback(() => {
+    setIsContactPickerOpen(false);
+    setIsFilesPopoverOpen(false);
+    setAskExpanded(false);
+  }, [setIsContactPickerOpen, setIsFilesPopoverOpen]);
+  const { escStep } = useToolbarLifecycle({ ...completion, askExpanded, collapseAsk });
+  const toolbarOpen = useSyncExternalStore(subscribeToToolbarOpen, getToolbarOpen);
   const expandAskRef = useRef(expandAsk);
   useEffect(() => {
     expandAskRef.current = expandAsk;
@@ -296,7 +295,12 @@ export const Completion = ({
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    listen("focus-text-input", () => expandAskRef.current())
+    listen("focus-text-input", () => {
+      // The pill stays a pill; the restored overlay comes back as a closed capsule.
+      if (getMinimized()) return;
+      openToolbar();
+      expandAskRef.current();
+    })
       .then((un) => {
         if (cancelled) un();
         else unlisten = un;
@@ -312,6 +316,11 @@ export const Completion = ({
 
   return (
     <>
+      <RecordSlot
+        recording={completion.recording}
+        onToggle={completion.toggleRecording}
+        disabledReason={canRecord ? undefined : "Configure speech provider first"}
+      />
       {meetingLog.holding || meetingLog.undoBlockedMessage ? (
         <MeetingLogStrip
           holding={meetingLog.holding}
@@ -320,27 +329,41 @@ export const Completion = ({
           undoBlockedMessage={meetingLog.undoBlockedMessage}
         />
       ) : hidePicker || askExpanded ? null : (
-        <ContactPicker
-          {...odoo.pickerProps}
-          calendar={calendarProps}
-          notionAvailable={notionAvailable}
-          notionSelected={notionPick.picked}
-          onToggleNotion={onToggleNotion}
-        />
+        <div className="min-w-0 flex">
+          <ContactPicker
+            {...odoo.pickerProps}
+            calendar={calendarProps}
+            notionAvailable={notionAvailable}
+            notionSelected={notionPick.picked}
+            onToggleNotion={onToggleNotion}
+          />
+        </div>
       )}
+      {completion.recording && <StopButton onStop={completion.toggleRecording} />}
+      <ToolbarToggle />
+      {/* Headless, and at this fixed position in every state: moving it would remount the mic. */}
       <Audio {...completion} />
-      <Input
-        {...completion}
-        isHidden={isHidden}
-        askExpanded={askExpanded}
-        onAskExpand={expandAsk}
-        onAskCollapse={collapseAsk}
-        quickActions={quickActions}
-        onQuickActionClick={handleQuickAction}
-        cloudMode={useMeetwingsAPI}
-      />
-      {!askExpanded && <Screenshot {...completion} />}
-      {!askExpanded && <Files {...completion} />}
+      <div className={cn("flex flex-row items-center gap-1", askExpanded && "flex-1 min-w-0", !toolbarOpen && "hidden")}>
+        <Input
+          {...completion}
+          isHidden={isHidden}
+          askExpanded={askExpanded}
+          onAskExpand={expandAsk}
+          onAskCollapse={collapseAsk}
+          onEscapeStep={escStep}
+          askTools={
+            <>
+              <Screenshot {...completion} />
+              <Files {...completion} />
+            </>
+          }
+          quickActions={quickActions}
+          onQuickActionClick={handleQuickAction}
+          cloudMode={useMeetwingsAPI}
+        />
+        {!askExpanded && <Screenshot {...completion} />}
+        {!askExpanded && <Files {...completion} />}
+      </div>
     </>
   );
 };

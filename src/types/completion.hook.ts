@@ -61,10 +61,6 @@ export interface UseCompletionReturn {
   enableVAD: boolean;
   /** Function to toggle VAD state */
   setEnableVAD: Dispatch<SetStateAction<boolean>>;
-  /** Whether microphone is currently open/active */
-  micOpen: boolean;
-  /** Function to control microphone state */
-  setMicOpen: Dispatch<SetStateAction<boolean>>;
 
   // Conversation management
   /** ID of the currently active conversation, null for new conversation */
