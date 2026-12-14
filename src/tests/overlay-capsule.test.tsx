@@ -479,7 +479,7 @@ describe("minimise and reload", () => {
     await renderPage();
     await waitFor(async () =>
       expect(await mockedInvoke()).toHaveBeenCalledWith("minimize_overlay", {
-        width: 180,
+        width: 260,
         height: 40,
         restyle: true,
       })

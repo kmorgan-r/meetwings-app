@@ -236,8 +236,6 @@ export const Completion = ({
     setPillData({
       segmentCount: lines.length,
       lastLine: lastEntry?.original ?? "",
-      // Required until Task 11 deletes the field and this write together.
-      status: "idle",
       recording: completion.recording,
     });
   }, [completion.currentMeetingTranscript, completion.recording]);

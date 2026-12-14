@@ -338,6 +338,10 @@ describe("meeting card store", () => {
       height: 52 + 8 + cardHeight(card, true),
     });
     expect(cardHeight(null, true)).toBe(0);
+    for (const style of ["status-count", "icon-only", "status-last-line"] as const) {
+      expect(pillWindowSize(style, null).width).toBe(PILL_DIMENSIONS[style].width);
+      expect(pillWindowSize(style, card).width).toBe(Math.max(PILL_DIMENSIONS[style].width, 300));
+    }
   });
 
   it("the full recording card has no Stop row: 48 plain, 100 with an event", () => {

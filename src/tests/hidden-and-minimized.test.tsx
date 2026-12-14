@@ -159,7 +159,7 @@ describe("minimize button (gate ordering, per the spec)", () => {
     // the await (the MutationObserver stomp) is swallowed.
     expect(getMinimized()).toBe(true);
     expect(invokeMock).toHaveBeenCalledWith("minimize_overlay", {
-      width: 180,
+      width: 260,
       height: 40,
       restyle: false,
     });
@@ -199,7 +199,7 @@ describe("minimize button (gate ordering, per the spec)", () => {
         invokeMock.mock.calls.filter(([cmd]) => cmd === "minimize_overlay")
       ).toHaveLength(1);
       expect(invokeMock).toHaveBeenCalledWith("minimize_overlay", {
-        width: 180,
+        width: 260,
         height: 40,
         restyle: false,
       });

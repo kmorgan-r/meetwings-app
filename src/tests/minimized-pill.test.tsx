@@ -18,9 +18,13 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({ label: "main" }),
 }));
 
+import { MeetingCard } from "@/pages/app/components/MeetingCard";
+import { RecordingClock } from "@/pages/app/components/RecordingClock";
+import { autoRecordingStarted, getMeetingCard, resetMeetingCardsForTests } from "@/lib/meeting-cards.store";
 import { MinimizedPill } from "@/pages/app/components/MinimizedPill";
 import {
   resetOverlayCapsuleForTests,
+  setManualStartedAt,
   setToolbarOpenFlag,
 } from "@/lib/overlay-capsule.store";
 import {
@@ -32,11 +36,12 @@ import {
 
 describe("MinimizedPill", () => {
   beforeEach(() => {
+    vi.useRealTimers();
     invokeMock.mockReset();
     resetOverlayCapsuleForTests();
     invokeMock.mockResolvedValue(undefined);
     setMinimized(true); // the pill only ever renders while minimized
-    setPillData({ segmentCount: 0, lastLine: "", status: "idle", recording: false });
+    setPillData({ segmentCount: 0, lastLine: "", recording: false });
     setPillActions({ toggleRecording: null });
   });
 
@@ -57,7 +62,6 @@ describe("MinimizedPill", () => {
     setPillData({
       segmentCount: 42,
       lastLine: "hello",
-      status: "capturing",
       recording: true,
     });
     render(
@@ -72,7 +76,6 @@ describe("MinimizedPill", () => {
     setPillData({
       segmentCount: 1,
       lastLine: "the quick brown fox",
-      status: "capturing",
       recording: true,
     });
     render(
@@ -164,6 +167,76 @@ describe("MinimizedPill", () => {
     portal.remove();
   });
 
+  describe("words, dot and clock", () => {
+    const pill = (style: "status-count" | "icon-only" | "status-last-line") =>
+      render(
+        <MemoryRouter>
+          <MinimizedPill style={style} />
+        </MemoryRouter>
+      );
+    const dot = () => document.querySelector(".pill-expand span.rounded-full")!;
+
+    it("dot is red only while recording, grey otherwise", () => {
+      setPillActions({ toggleRecording: vi.fn() });
+      pill("status-count");
+      expect(dot().className).toContain("bg-gray-400");
+      act(() =>
+        setPillData({ segmentCount: 0, lastLine: "", recording: true })
+      );
+      expect(dot().className).toContain("bg-red-500");
+    });
+
+    it.each(["status-count", "status-last-line"] as const)(
+      "%s says Record idle, clock + Stop while recording",
+      (style) => {
+        vi.useFakeTimers();
+        setPillActions({ toggleRecording: vi.fn() });
+        pill(style);
+        expect(screen.getByRole("button", { name: "Start recording" }).textContent).toBe("Record");
+        act(() => {
+          setManualStartedAt(Date.now());
+          setPillData({ segmentCount: 0, lastLine: "", recording: true });
+        });
+        const stop = screen.getByRole("button", { name: "Stop recording" });
+        expect(stop.getAttribute("title")).toBe("Stop recording");
+        expect(stop.textContent).toBe("0:00Stop");
+        vi.useRealTimers();
+      }
+    );
+
+    it("icon-only shows no words", () => {
+      setPillActions({ toggleRecording: vi.fn() });
+      pill("icon-only");
+      expect(screen.getByRole("button", { name: "Start recording" }).textContent).toBe("");
+      act(() => setPillData({ segmentCount: 0, lastLine: "", recording: true }));
+      expect(screen.getByRole("button", { name: "Stop recording" }).textContent).toBe("");
+    });
+
+    it("pill, card timer and capsule clock show one string", () => {
+      vi.useFakeTimers();
+      resetMeetingCardsForTests();
+      setPillActions({ toggleRecording: vi.fn() });
+      setPillData({ segmentCount: 0, lastLine: "", recording: true });
+      autoRecordingStarted({ app: "Google Meet", gated: true, stop: () => {} });
+      const card = getMeetingCard()!;
+      render(
+        <MemoryRouter>
+          <MinimizedPill style="status-count" />
+          <MeetingCard card={card} />
+          <RecordingClock />
+        </MemoryRouter>
+      );
+      act(() => void vi.advanceTimersByTime(65_000));
+      // pill, card timer (wraps its own clock) and the standalone capsule clock
+      const clocks = screen.getAllByTestId("recording-clock");
+      expect(clocks).toHaveLength(3);
+      expect(clocks.map((e) => e.textContent)).toEqual(["1:05", "1:05", "1:05"]);
+      expect(screen.getByTestId("meeting-card-timer").textContent).toBe("1:05");
+      resetMeetingCardsForTests();
+      vi.useRealTimers();
+    });
+  });
+
   describe("record button", () => {
     it("is absent while no toggle is registered - <Completion /> is the only writer", () => {
       render(
@@ -187,7 +260,7 @@ describe("MinimizedPill", () => {
         </MemoryRouter>
       );
 
-      const record = screen.getByRole("button", { name: /start meeting recording/i });
+      const record = screen.getByRole("button", { name: /start recording/i });
       const expand = screen.getByRole("button", { name: /expand/i });
       // SIBLINGS, not nested: a <button> inside a <button> is invalid HTML and
       // the inner click target stops being reliable.
@@ -205,7 +278,7 @@ describe("MinimizedPill", () => {
       );
 
       await userEvent.click(
-        screen.getByRole("button", { name: /start meeting recording/i })
+        screen.getByRole("button", { name: /start recording/i })
       );
 
       expect(toggleRecording).toHaveBeenCalledTimes(1);
@@ -218,7 +291,6 @@ describe("MinimizedPill", () => {
       setPillData({
         segmentCount: 3,
         lastLine: "hello",
-        status: "capturing",
         recording: true,
       });
       render(
@@ -228,10 +300,10 @@ describe("MinimizedPill", () => {
       );
 
       expect(
-        screen.getByRole("button", { name: /stop meeting recording/i })
+        screen.getByRole("button", { name: /stop recording/i })
       ).not.toBeNull();
       expect(
-        screen.queryByRole("button", { name: /start meeting recording/i })
+        screen.queryByRole("button", { name: /start recording/i })
       ).toBeNull();
     });
 
@@ -269,7 +341,7 @@ describe("MinimizedPill", () => {
       );
 
       const expand = screen.getByRole("button", { name: /expand/i });
-      const record = screen.getByRole("button", { name: /start meeting recording/i });
+      const record = screen.getByRole("button", { name: /start recording/i });
 
       // Renaming either class silently kills the "dim the other zone" half of
       // the hover treatment - nothing else in the tree would fail.
@@ -288,7 +360,7 @@ describe("MinimizedPill", () => {
       );
 
       const expand = screen.getByRole("button", { name: /expand/i });
-      const record = screen.getByRole("button", { name: /start meeting recording/i });
+      const record = screen.getByRole("button", { name: /start recording/i });
 
       expect(expand.className).toContain("hover:bg-foreground/10");
       expect(record.className).toContain("hover:bg-red-500/15");
@@ -306,7 +378,7 @@ describe("MinimizedPill", () => {
         </MemoryRouter>
       );
 
-      for (const name of [/expand/i, /start meeting recording/i]) {
+      for (const name of [/expand/i, /start recording/i]) {
         const button = screen.getByRole("button", { name });
         expect(button.className).toContain("focus-visible:ring-2");
         expect(button.className).toContain("focus-visible:ring-inset");
@@ -333,7 +405,7 @@ describe("MinimizedPill", () => {
       );
 
       await userEvent.click(
-        screen.getByRole("button", { name: /start meeting recording/i })
+        screen.getByRole("button", { name: /start recording/i })
       );
       expect(first).not.toHaveBeenCalled();
       expect(second).toHaveBeenCalledTimes(1);

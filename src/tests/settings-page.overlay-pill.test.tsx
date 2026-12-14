@@ -269,7 +269,7 @@ describe("main window listens for overlay-pill-style-changed", () => {
     );
     await vi.waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("minimize_overlay", {
-        width: 352,
+        width: 432,
         height: 48,
         restyle: true,
       });
@@ -279,7 +279,7 @@ describe("main window listens for overlay-pill-style-changed", () => {
     );
     await vi.waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("minimize_overlay", {
-        width: 180,
+        width: 260,
         height: 40,
         restyle: true,
       });

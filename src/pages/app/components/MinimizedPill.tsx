@@ -13,12 +13,7 @@ import {
 import { isAnyPopoverOpen, resizeWindow } from "@/hooks/useWindow";
 import type { OverlayPillStyle } from "@/lib/storage";
 import { cn } from "@/lib/utils";
-
-const STATUS_DOT_COLORS: Record<string, string> = {
-  capturing: "bg-green-500",
-  error: "bg-red-500",
-  idle: "bg-gray-400",
-};
+import { RecordingClock } from "./RecordingClock";
 
 /**
  * The corner pill shown while the overlay is minimized. The window itself is
@@ -100,7 +95,7 @@ export const MinimizedPill = ({ style }: { style: OverlayPillStyle }) => {
         <span
           className={cn(
             "size-2 rounded-full flex-shrink-0",
-            STATUS_DOT_COLORS[pillData.status] ?? STATUS_DOT_COLORS.idle
+            pillData.recording ? "bg-red-500" : "bg-gray-400"
           )}
         />
         {style === "icon-only" && (
@@ -138,13 +133,12 @@ export const MinimizedPill = ({ style }: { style: OverlayPillStyle }) => {
           />
           <button
             type="button"
-            aria-label={
-              pillData.recording ? "Stop meeting recording" : "Start meeting recording"
-            }
+            aria-label={pillData.recording ? "Stop recording" : "Start recording"}
             title={pillData.recording ? "Stop recording" : "Start recording"}
             onClick={toggleRecording}
             className={cn(
-              "group/record pill-record w-7 h-full flex-shrink-0",
+              "group/record pill-record h-full flex-shrink-0",
+              style === "icon-only" ? "w-7" : "px-2 gap-1.5 text-xs font-medium",
               "flex items-center justify-center",
               "rounded-[10px] cursor-pointer transition-all",
               "hover:bg-red-500/15 active:bg-red-500/25",
@@ -170,6 +164,15 @@ export const MinimizedPill = ({ style }: { style: OverlayPillStyle }) => {
                 )}
               />
             )}
+            {style !== "icon-only" &&
+              (pillData.recording ? (
+                <>
+                  <RecordingClock />
+                  <span>Stop</span>
+                </>
+              ) : (
+                "Record"
+              ))}
           </button>
         </>
       )}
