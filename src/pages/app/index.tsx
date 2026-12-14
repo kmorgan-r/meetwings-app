@@ -222,7 +222,9 @@ const App = () => {
               <MeetingCard card={card} compact={!toolbarOpen} />
             </div>
           )}
-          <Card className="w-full flex flex-row items-center gap-2 p-2">
+          {/* select-none: after a native drag the unfocused webview painted a
+              grey selection over Record and the contact chip. */}
+          <Card className="w-full flex flex-row items-center gap-2 p-2 select-none">
             {!setupLoading && !setupComplete && (
               <>
                 <SetupToolbarLifecycle />

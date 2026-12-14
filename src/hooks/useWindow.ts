@@ -95,6 +95,29 @@ export const closeToolbar = (): void => {
   void resizeWindow(false);
 };
 
+// On Windows a native drag (data-tauri-drag-region) takes focus from WebView2,
+// which Tauri reports as a window blur. Closing on that blur resizes inside the
+// OS move loop, which keeps the drag-start rect: a closed capsule left 500 wide.
+// The mark lasts until that blur, a focus gain, or a mouse move with no button
+// held (the drag is over), so a later real click-away still closes.
+let windowDragPending = false;
+const endWindowDrag = (e: MouseEvent) => {
+  if (e.buttons !== 0) return;
+  windowDragPending = false;
+  document.removeEventListener("mousemove", endWindowDrag);
+};
+export const markWindowDrag = (): void => {
+  windowDragPending = true;
+  document.addEventListener("mousemove", endWindowDrag);
+};
+/** True once for the blur a drag causes; clears the mark. */
+export const takeWindowDrag = (): boolean => {
+  const was = windowDragPending;
+  windowDragPending = false;
+  document.removeEventListener("mousemove", endWindowDrag);
+  return was;
+};
+
 export const toggleToolbar = (): void => {
   if (getToolbarOpen()) closeToolbar();
   else openToolbar();
