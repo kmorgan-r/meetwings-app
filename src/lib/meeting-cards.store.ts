@@ -140,6 +140,8 @@ export function autoRecordingStarted(
     if (card?.kind === "ended") clearCard();
     lastStops.delete(input.app);
     active = { id, app: input.app, gated: input.gated, startedAt: last.startedAt, event: last.event };
+    // No card changes on a quiet restart, but `active` did: recording clocks read it.
+    notify();
     return id;
   }
   active = { id, app: input.app, gated: input.gated, startedAt: now, event: null };
@@ -167,6 +169,7 @@ export function autoRecordingStopped(
   if (auto) lastStops.set(app, { at: now, startedAt, event });
   else lastStops.delete(app);
   if (card?.kind === "recording" && card.recordingId === id) clearCard();
+  else notify(); // `active` changed with no card change (e.g. the card timed out)
   // A reason-specific stop notice, when wanted, comes from showStopNotice()
   // (or Task 3+'s automatic stops); a bare auto stop publishes nothing.
 }
