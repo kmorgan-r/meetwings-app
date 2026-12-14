@@ -12,13 +12,17 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 // The restore sequence ends with resizeWindow(isAnyPopoverOpen()), which calls
 // getCurrentWebviewWindow() before its invoke; without this mock that throws
-// (no __TAURI_INTERNALS__ under happy-dom) and set_window_height never fires —
+// (no __TAURI_INTERNALS__ under happy-dom) and set_window_size never fires —
 // the stale-rect regression below asserts on exactly that invoke.
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({ label: "main" }),
 }));
 
 import { MinimizedPill } from "@/pages/app/components/MinimizedPill";
+import {
+  resetOverlayCapsuleForTests,
+  setToolbarOpenFlag,
+} from "@/lib/overlay-capsule.store";
 import {
   getPillData,
   setMinimized,
@@ -29,6 +33,7 @@ import {
 describe("MinimizedPill", () => {
   beforeEach(() => {
     invokeMock.mockReset();
+    resetOverlayCapsuleForTests();
     invokeMock.mockResolvedValue(undefined);
     setMinimized(true); // the pill only ever renders while minimized
     setPillData({ segmentCount: 0, lastLine: "", status: "idle", recording: false });
@@ -130,6 +135,7 @@ describe("MinimizedPill", () => {
   // 600, not the minimize-time 54 — resizeWindow(isAnyPopoverOpen()) must
   // re-derive the height from the CURRENT popover state.
   it("restore re-derives the height: popover open while minimized ends at 600, not 54", async () => {
+    setToolbarOpenFlag(true); // the closed capsule never goes to 600
     render(
       <MemoryRouter>
         <MinimizedPill style="status-count" />
@@ -145,13 +151,14 @@ describe("MinimizedPill", () => {
     await userEvent.click(screen.getByRole("button", { name: /expand/i }));
 
     await waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith("set_window_height", {
+      expect(invokeMock).toHaveBeenCalledWith("set_window_size", {
         window: expect.objectContaining({ label: "main" }),
+        width: 500,
         height: 600,
       });
     });
     const collapsed = invokeMock.mock.calls.filter(
-      ([cmd, args]) => cmd === "set_window_height" && (args as { height: number }).height === 54
+      ([cmd, args]) => cmd === "set_window_size" && (args as { height: number }).height === 54
     );
     expect(collapsed).toEqual([]);
     portal.remove();

@@ -9,6 +9,13 @@ import {
   getMeetingCard,
 } from "@/lib/meeting-cards.store";
 import { getMinimized } from "@/lib/overlay-minimize.store";
+import {
+  BAR_WIDTH,
+  CAPSULE_WIDTH,
+  getToolbarOpen,
+  runToolbarCloseHandler,
+  setToolbarOpenFlag,
+} from "@/lib/overlay-capsule.store";
 
 // Helper function to check if any popover is open in the DOM. Exported: the
 // restore sequence re-derives the window height from the CURRENT popover
@@ -34,25 +41,63 @@ export const resizeWindow = async (expanded: boolean): Promise<void> => {
   try {
     const window = getCurrentWebviewWindow();
 
+    const card = getMeetingCard();
+
+    // Closed: always the capsule, whatever else is set. This runs before the
+    // popover early return so a popover cannot widen or tall-en the capsule.
+    if (!getToolbarOpen()) {
+      const height = card
+        ? BAR_HEIGHT + CARD_GAP + cardHeight(card, true)
+        : BAR_HEIGHT;
+      await invoke("set_window_size", { window, width: CAPSULE_WIDTH, height });
+      return;
+    }
+
     if (!expanded && isAnyPopoverOpen()) {
       return;
     }
 
     // The bar never shrinks below its card: the MutationObserver and mouseup
     // paths route through here too, so every path agrees on the same height.
-    const card = getMeetingCard();
     const newHeight = Math.max(
       expanded ? 600 : BAR_HEIGHT,
       card ? BAR_HEIGHT + CARD_GAP + cardHeight(card, false) : BAR_HEIGHT
     );
 
-    await invoke("set_window_height", {
+    await invoke("set_window_size", {
       window,
+      width: BAR_WIDTH,
       height: newHeight,
     });
   } catch (error) {
     console.error("Failed to resize window:", error);
   }
+};
+
+export const openToolbar = (): void => {
+  if (getMinimized() || getToolbarOpen()) return;
+  setToolbarOpenFlag(true);
+  void resizeWindow(false);
+  // getCurrentWebviewWindow() throws synchronously without a Tauri runtime.
+  try {
+    void getCurrentWebviewWindow()
+      .setFocus()
+      .catch(() => {});
+  } catch {
+    // no Tauri runtime
+  }
+};
+
+export const closeToolbar = (): void => {
+  if (!getToolbarOpen()) return;
+  runToolbarCloseHandler();
+  setToolbarOpenFlag(false);
+  void resizeWindow(false);
+};
+
+export const toggleToolbar = (): void => {
+  if (getToolbarOpen()) closeToolbar();
+  else openToolbar();
 };
 
 // Thin wrapper: every existing caller (useCompletion, useSystemAudio,
@@ -133,6 +178,7 @@ export const useWindowFocus = ({
   );
 
   useEffect(() => {
+    let cancelled = false;
     let unlisten: (() => void) | null = null;
 
     const setupFocusListener = async () => {
@@ -140,9 +186,12 @@ export const useWindowFocus = ({
         const window = getCurrentWebviewWindow();
 
         // Listen to focus change events
-        unlisten = await window.onFocusChanged(({ payload: focused }) => {
+        const un = await window.onFocusChanged(({ payload: focused }) => {
           handleFocusChange(focused);
         });
+        // Unmounted while onFocusChanged was pending: release at once.
+        if (cancelled) un();
+        else unlisten = un;
       } catch (error) {
         console.error("Failed to setup focus listener:", error);
       }
@@ -152,6 +201,7 @@ export const useWindowFocus = ({
 
     // Cleanup
     return () => {
+      cancelled = true;
       if (unlisten) {
         unlisten();
       }
