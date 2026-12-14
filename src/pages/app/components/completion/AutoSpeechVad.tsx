@@ -1,15 +1,14 @@
 import { fetchSTT } from "@/lib";
 import { UseCompletionReturn, SpeakerInfo, SpeakerIdFactory } from "@/types";
 import { useMicVAD } from "@ricky0123/vad-react";
-import { LoaderCircleIcon, MicIcon, MicOffIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { Button } from "@/components";
+import { useEffect, useRef } from "react";
 import { useApp } from "@/contexts";
-import { cn, floatArrayToWav } from "@/lib/utils";
+import { floatArrayToWav } from "@/lib/utils";
 import { shouldUseMeetwingsAPI } from "@/lib/functions/meetwings.api";
 import { useTranslation } from "@/hooks";
 import { isUsableTranscription } from "@/lib/functions/stt.function";
 import { toast } from "sonner";
+import { setMicHealth } from "@/lib/overlay-capsule.store";
 
 type OrtModule = Parameters<
   NonNullable<Parameters<typeof useMicVAD>[0]["ortConfig"]>
@@ -80,14 +79,12 @@ interface AutoSpeechVADProps {
 const AutoSpeechVADInternal = ({
   submit,
   setState,
-  setEnableVAD,
   microphoneDeviceId,
   meetingAssistMode = false,
   addMeetingTranscript,
   updateTranscriptTranslation,
   sttLanguage = "en",
 }: AutoSpeechVADProps) => {
-  const [isTranscribing, setIsTranscribing] = useState(false);
   const { selectedSttProvider, allSttProviders } = useApp();
   const { translate, isEnabled: translationEnabled } = useTranslation();
 
@@ -111,6 +108,7 @@ const AutoSpeechVADInternal = ({
         // Check if we have a configured speech provider
         if (!selectedSttProvider.provider && !useMeetwingsAPI) {
           console.warn("No speech provider selected");
+          if (meetingAssistMode) setMicHealth({ transcriptError: true });
           setState((prev: any) => ({
             ...prev,
             error:
@@ -125,6 +123,7 @@ const AutoSpeechVADInternal = ({
 
         if (!providerConfig && !useMeetwingsAPI) {
           console.warn("Selected speech provider configuration not found");
+          if (meetingAssistMode) setMicHealth({ transcriptError: true });
           setState((prev: any) => ({
             ...prev,
             error:
@@ -132,8 +131,6 @@ const AutoSpeechVADInternal = ({
           }));
           return;
         }
-
-        setIsTranscribing(true);
 
         // Microphone audio always uses standard STT (no diarization)
         // Diarization is only for system audio (handled in useMeetingAudio.ts)
@@ -155,6 +152,7 @@ const AutoSpeechVADInternal = ({
               confirmed: true,
             };
             const timestamp = addMeetingTranscript(transcription, microphoneSpeaker, 'microphone');
+            setMicHealth({ transcriptError: false });
 
             // Translate in background if enabled
             if (translationEnabled && updateTranscriptTranslation) {
@@ -185,16 +183,19 @@ const AutoSpeechVADInternal = ({
           // is not the point, keeping forged "You" lines out of
           // meetingTranscript and its autosave is.
           setState((prev: any) => ({ ...prev, error: transcription }));
+        } else if (meetingAssistMode && addMeetingTranscript && transcription?.trim()) {
+          // Resolved-but-unusable (expired key etc.): the capsule shows it.
+          // trim() keeps a silent segment from showing an error.
+          setMicHealth({ transcriptError: true });
         }
       } catch (error) {
         console.error("Failed to transcribe audio:", error);
+        if (meetingAssistMode) setMicHealth({ transcriptError: true });
         setState((prev: any) => ({
           ...prev,
           error:
             error instanceof Error ? error.message : "Transcription failed",
         }));
-      } finally {
-        setIsTranscribing(false);
       }
     },
   });
@@ -217,33 +218,20 @@ const AutoSpeechVADInternal = ({
     });
   }, [vad.errored]);
 
-  return (
-    <>
-      <Button
-        size="icon"
-        onClick={() => {
-          if (vad.listening) {
-            vad.pause();
-            setEnableVAD(false);
-          } else {
-            vad.start();
-            setEnableVAD(true);
-          }
-        }}
-        className={cn("cursor-pointer", vad.listening && "bg-red-600 text-white hover:bg-red-600/90")}
-      >
-        {isTranscribing ? (
-          <LoaderCircleIcon className="h-4 w-4 animate-spin text-green-500" />
-        ) : vad.userSpeaking ? (
-          <LoaderCircleIcon className="h-4 w-4 animate-spin" />
-        ) : vad.listening ? (
-          <MicOffIcon className="h-4 w-4" />
-        ) : (
-          <MicIcon className="h-4 w-4" />
-        )}
-      </Button>
-    </>
-  );
+  // Headless: the capsule reads mic health from the store.
+  useEffect(() => {
+    setMicHealth({ listening: vad.listening, errored: Boolean(vad.errored) });
+  }, [vad.listening, vad.errored]);
+
+  // Clear a stale transcript error on mount, and everything on unmount, so a
+  // failure from one recording never shows at the start of the next.
+  useEffect(() => {
+    setMicHealth({ transcriptError: false });
+    return () =>
+      setMicHealth({ listening: false, errored: false, transcriptError: false });
+  }, []);
+
+  return null;
 };
 
 export const AutoSpeechVAD = (props: AutoSpeechVADProps) => {

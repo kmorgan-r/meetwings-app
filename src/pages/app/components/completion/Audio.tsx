@@ -1,12 +1,5 @@
 import { useCallback, useMemo, useRef, useState, useEffect } from "react";
-import { InfoIcon, MicIcon, LoaderCircleIcon, Users } from "lucide-react";
 import { toast } from "sonner";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-  Button,
-} from "@/components";
 import { AutoSpeechVAD } from "./AutoSpeechVad";
 import { UseCompletionReturn } from "@/types";
 import { useApp } from "@/contexts";
@@ -15,8 +8,6 @@ import { STORAGE_KEYS } from "@/config";
 import { secureGet, migrateFromLocalStorage } from "@/lib";
 
 export const Audio = ({
-  micOpen,
-  setMicOpen,
   enableVAD,
   setEnableVAD,
   submit,
@@ -120,7 +111,7 @@ export const Audio = ({
   // System audio capture for Meeting Assist Mode
   // Only enabled when both meetingAssistMode and enableVAD are true
   // Phase 3: Pass audioBuffer for diarization when enabled
-  const { isProcessing: isProcessingSystemAudio } = useMeetingAudio({
+  useMeetingAudio({
     enabled: meetingAssistMode && enableVAD,
     onSystemAudioTranscript: handleSystemAudioTranscript,
     onError: (error) => {
@@ -141,86 +132,19 @@ export const Audio = ({
   const speechProviderStatus = selectedSttProvider.provider;
   const canUseVoice = meetwingsApiEnabled || speechProviderStatus;
 
+  if (!(canUseVoice && enableVAD)) return null;
+
   return (
-    <div className="flex items-center gap-1">
-      {/* Mic Button with Popover */}
-      <Popover open={micOpen} onOpenChange={setMicOpen}>
-        <PopoverTrigger asChild>
-          {canUseVoice && enableVAD ? (
-            <AutoSpeechVAD
-              key={selectedAudioDevices.input}
-              submit={submit}
-              setState={setState}
-              setEnableVAD={setEnableVAD}
-              microphoneDeviceId={selectedAudioDevices.input}
-              meetingAssistMode={meetingAssistMode}
-              addMeetingTranscript={addMeetingTranscript}
-              updateTranscriptTranslation={updateTranscriptTranslation}
-              sttLanguage={sttLanguage}
-            />
-          ) : (
-            <Button
-              size="icon"
-              onClick={() => {
-                if (canUseVoice) {
-                  setEnableVAD(!enableVAD);
-                }
-              }}
-              className="cursor-pointer"
-              title={canUseVoice ? "Toggle voice input" : "Configure speech provider first"}
-            >
-              <MicIcon className="h-4 w-4" />
-            </Button>
-          )}
-        </PopoverTrigger>
-
-        <PopoverContent
-          align="end"
-          side="bottom"
-          className={`w-80 p-3 ${canUseVoice ? "hidden" : ""}`}
-          sideOffset={8}
-        >
-          <div className="text-sm select-none">
-            <div className="font-semibold text-orange-600 mb-1">
-              Speech Provider Configuration Required
-            </div>
-            <p className="text-muted-foreground">
-              {!speechProviderStatus ? (
-                <>
-                  <div className="mt-2 flex flex-row gap-1 items-center text-orange-600">
-                    <InfoIcon size={16} />
-                    {selectedSttProvider.provider ? null : (
-                      <p>PROVIDER IS MISSING</p>
-                    )}
-                  </div>
-
-                  <span className="block mt-2">
-                    Please go to settings and configure your speech provider to
-                    enable voice input.
-                  </span>
-                </>
-              ) : null}
-            </p>
-          </div>
-        </PopoverContent>
-      </Popover>
-
-      {/* Guest Audio Indicator - Shows when processing system audio in Meeting Mode */}
-      {meetingAssistMode && enableVAD && (
-        <Button
-          size="icon"
-          variant="outline"
-          disabled
-          className="cursor-default"
-          title={isProcessingSystemAudio ? "Processing guest audio..." : "Listening for guest audio"}
-        >
-          {isProcessingSystemAudio ? (
-            <LoaderCircleIcon className="h-4 w-4 animate-spin text-blue-500" />
-          ) : (
-            <Users className="h-4 w-4 text-muted-foreground" />
-          )}
-        </Button>
-      )}
-    </div>
+    <AutoSpeechVAD
+      key={selectedAudioDevices.input}
+      submit={submit}
+      setState={setState}
+      setEnableVAD={setEnableVAD}
+      microphoneDeviceId={selectedAudioDevices.input}
+      meetingAssistMode={meetingAssistMode}
+      addMeetingTranscript={addMeetingTranscript}
+      updateTranscriptTranslation={updateTranscriptTranslation}
+      sttLanguage={sttLanguage}
+    />
   );
 };

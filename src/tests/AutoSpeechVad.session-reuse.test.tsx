@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // does not re-export it, so this is the file that does (real-time-vad.js:35) -
 // the same file vad-react's require chain loads, so the same instance.
 import { ort } from "@ricky0123/vad-web/dist/real-time-vad";
+import { getMicHealth } from "@/lib/overlay-capsule.store";
 
 // The REAL vad-react and vad-web run here. Only what they reach outside
 // themselves is stubbed: the mic, Web Audio, the model download, and the
@@ -99,8 +100,9 @@ const props = () => ({
 
 /** Mounts, waits until vad-react reports the mic listening, unmounts. */
 async function micStartStop(onListening?: () => Promise<void>) {
-  const { container, unmount } = render(<AutoSpeechVAD {...props()} />);
-  await waitFor(() => expect(container.querySelector(".bg-red-600")).not.toBeNull());
+  const { unmount } = render(<AutoSpeechVAD {...props()} />);
+  // The component is headless: listening is published through the store.
+  await waitFor(() => expect(getMicHealth().listening).toBe(true));
   await onListening?.();
   unmount();
 }
