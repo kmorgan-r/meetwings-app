@@ -25,6 +25,7 @@ import {
   loadVerificationCache,
   migrateVerificationToSecureStorage,
 } from "@/lib/storage/verification.storage";
+import { migrateDiarizationKey, seedLiveKey } from "@/lib/storage/assemblyai-key.storage";
 import { parseSavedAiSelection } from "@/lib/storage/ai-providers";
 import {
   getCustomizableState,
@@ -396,6 +397,18 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         loadSecureSTTConfigs(),
         loadVerificationCache(),
       ]);
+
+      // Diarization now shares API Setup's AssemblyAI key: move the old
+      // Speakers-page key there once (never over an existing key), then drop it.
+      const retiredKey = await migrateDiarizationKey().catch((error) => {
+        console.error(
+          "[App] AssemblyAI key migration failed:",
+          error instanceof Error ? error.message : error
+        );
+        return null;
+      });
+      // An empty live AssemblyAI key would now switch diarization off; seed it.
+      if (retiredKey) setSelectedSttProvider((prev) => seedLiveKey(prev, retiredKey));
 
       // Load license and data
       await getActiveLicenseStatus();

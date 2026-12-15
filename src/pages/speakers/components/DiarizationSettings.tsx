@@ -6,40 +6,38 @@ import { Input } from "@/components/ui/input";
 import { InfoIcon, UsersIcon, DollarSignIcon, KeyIcon } from "lucide-react";
 import { toast } from "sonner";
 import { STORAGE_KEYS } from "@/config";
-import { safeLocalStorage, secureGet, secureSet, migrateFromLocalStorage } from "@/lib";
+import { useApp } from "@/contexts";
+import { safeLocalStorage } from "@/lib";
+import { readAssemblyAIKey, saveAssemblyAIKey } from "@/lib/storage/assemblyai-key.storage";
 
 export function DiarizationSettings() {
+  const { selectedSttProvider, onSetSelectedSttProvider } = useApp();
   const [diarizationEnabled, setDiarizationEnabled] = useState(() => {
     return safeLocalStorage.getItem(STORAGE_KEYS.SPEAKER_DIARIZATION_ENABLED) === "true";
   });
 
+  // The same AssemblyAI key as API Setup: editing it here edits it there.
   const [assemblyAIKey, setAssemblyAIKey] = useState("");
-  const [isLoadingKey, setIsLoadingKey] = useState(true);
+  const liveKey = selectedSttProvider.variables?.api_key ?? selectedSttProvider.variables?.API_KEY;
 
-  // Load API key from secure storage on mount
   useEffect(() => {
-    const loadApiKey = async () => {
-      try {
-        // Migrate from localStorage if exists
-        await migrateFromLocalStorage(STORAGE_KEYS.ASSEMBLYAI_API_KEY, true);
-
-        // Load from secure storage
-        const key = await secureGet(STORAGE_KEYS.ASSEMBLYAI_API_KEY);
-        setAssemblyAIKey(key || "");
-      } catch (error) {
-        console.error("[DiarizationSettings] Failed to load API key from secure storage:", error);
+    let cancelled = false;
+    readAssemblyAIKey(selectedSttProvider)
+      .then((key) => {
+        if (!cancelled) setAssemblyAIKey(key);
+      })
+      .catch((error) => {
+        console.error("[DiarizationSettings] Failed to load AssemblyAI key:", error);
         toast.error("Failed to load API key", {
           description: "Secure storage error. Please restart the application.",
         });
-        // DO NOT fallback to localStorage - this would defeat the security purpose
-        setAssemblyAIKey("");
-      } finally {
-        setIsLoadingKey(false);
-      }
+      });
+    return () => {
+      cancelled = true;
     };
-
-    loadApiKey();
-  }, []);
+    // Re-read when the provider or its live key changes, not on every new object.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedSttProvider.provider, liveKey]);
 
   useEffect(() => {
     safeLocalStorage.setItem(
@@ -48,30 +46,15 @@ export function DiarizationSettings() {
     );
   }, [diarizationEnabled]);
 
-  // Save API key to secure storage (not localStorage!)
-  useEffect(() => {
-    if (isLoadingKey) return; // Skip initial load
-
-    const saveApiKey = async () => {
-      try {
-        if (assemblyAIKey) {
-          await secureSet(STORAGE_KEYS.ASSEMBLYAI_API_KEY, assemblyAIKey);
-        } else {
-          // Clear if empty
-          await secureSet(STORAGE_KEYS.ASSEMBLYAI_API_KEY, "");
-        }
-      } catch (error) {
-        console.error("[DiarizationSettings] CRITICAL: Failed to save API key to secure storage:", error);
-        toast.error("Failed to save API key", {
-          description: "Secure storage error. Your API key was not saved. Please try again or restart the application.",
-        });
-        // DO NOT fallback to localStorage - this would defeat the security purpose
-        // User will need to re-enter the key or restart the application
-      }
-    };
-
-    saveApiKey();
-  }, [assemblyAIKey, isLoadingKey]);
+  const onKeyChange = (value: string) => {
+    setAssemblyAIKey(value);
+    saveAssemblyAIKey(value, selectedSttProvider, onSetSelectedSttProvider).catch((error) => {
+      console.error("[DiarizationSettings] CRITICAL: Failed to save AssemblyAI key:", error);
+      toast.error("Failed to save API key", {
+        description: "Secure storage error. Your API key was not saved. Please try again or restart the application.",
+      });
+    });
+  };
 
   return (
     <div className="space-y-4">
@@ -113,11 +96,12 @@ export function DiarizationSettings() {
                 type="password"
                 placeholder="Enter your AssemblyAI API key..."
                 value={assemblyAIKey}
-                onChange={(e) => setAssemblyAIKey(e.target.value)}
+                onChange={(e) => onKeyChange(e.target.value)}
                 className="font-mono text-sm"
               />
               <p className="text-xs text-muted-foreground">
-                Get your API key from{" "}
+                Same key as AssemblyAI in API Setup. Changing it here changes it there too.
+                Get one from{" "}
                 <a
                   href="https://www.assemblyai.com/"
                   target="_blank"
