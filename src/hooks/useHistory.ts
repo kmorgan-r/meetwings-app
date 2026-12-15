@@ -1,11 +1,14 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   listConversations,
   deleteConversation,
+} from "@/lib/database/chat-history.action";
+import {
   DOWNLOAD_SUCCESS_DISPLAY_MS,
-  conversationToMarkdown,
-} from "@/lib";
-import { ChatConversation, ConversationListItem } from "@/types/completion";
+  CONVERSATION_RENAMED_KEY,
+} from "@/lib/chat-constants";
+import { conversationToMarkdown } from "@/lib/functions/conversation-markdown.function";
+import { ChatConversation, ConversationListItem, TitleSource } from "@/types/completion";
 
 export type UseHistoryType = ReturnType<typeof useHistory>;
 
@@ -37,6 +40,7 @@ export interface UseHistoryReturn {
   setSearch: React.Dispatch<React.SetStateAction<string>>;
   // Utilities
   refreshConversations: () => void;
+  reloadConversations: () => Promise<ConversationListItem[] | null>;
   isLoading: boolean;
 }
 
@@ -58,17 +62,34 @@ export function useHistory(): UseHistoryReturn {
   const [isDownloaded, setIsDownloaded] = useState(false);
   const [isAttached, setIsAttached] = useState(false);
 
-  // Function to refresh conversations
+  // Latest wins: every load takes a token and only the newest may set state.
+  const loadSeq = useRef(0);
+
   const refreshConversations = useCallback(async () => {
+    const token = ++loadSeq.current;
     try {
       setIsLoading(true);
-      const loadedConversations = await listConversations();
-      setConversations(loadedConversations);
+      const loaded = await listConversations();
+      if (token === loadSeq.current) setConversations(loaded);
     } catch (error) {
       console.error("Failed to load conversations:", error);
-      setConversations([]);
+      if (token === loadSeq.current) setConversations([]);
     } finally {
-      setIsLoading(false);
+      if (token === loadSeq.current) setIsLoading(false);
+    }
+  }, []);
+
+  // Non-destructive: a failed or superseded read keeps the list and resolves null.
+  const reloadConversations = useCallback(async () => {
+    const token = ++loadSeq.current;
+    try {
+      const loaded = await listConversations();
+      if (token !== loadSeq.current) return null;
+      setConversations(loaded);
+      return loaded;
+    } catch (error) {
+      console.error("Failed to reload conversations:", error);
+      return null;
     }
   }, []);
 
@@ -81,13 +102,20 @@ export function useHistory(): UseHistoryReturn {
   // database, so a list rendered before one lands would keep showing the
   // fallback title until the next full refresh.
   useEffect(() => {
-    const handleTitleUpdated = (event: Event) => {
-      const { id, title } = (event as CustomEvent).detail || {};
+    const patchTitle = (detail: {
+      id?: string;
+      title?: unknown;
+      titleSource?: TitleSource;
+    }) => {
+      const { id, title, titleSource } = detail || {};
       if (!id || typeof title !== "string") return;
 
+      // The AI titler sends no titleSource: leave the row's own untouched.
       setConversations((prev) =>
         prev.map((conversation) =>
-          conversation.id === id ? { ...conversation, title } : conversation
+          conversation.id === id
+            ? { ...conversation, title, ...(titleSource && { titleSource }) }
+            : conversation
         )
       );
       setViewingConversation((prev) =>
@@ -95,12 +123,28 @@ export function useHistory(): UseHistoryReturn {
       );
     };
 
+    const handleTitleUpdated = (event: Event) =>
+      patchTitle((event as CustomEvent).detail);
+
+    // The other webview announces renames through localStorage.
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== CONVERSATION_RENAMED_KEY || !event.newValue) return;
+      try {
+        patchTitle(JSON.parse(event.newValue));
+      } catch {
+        // malformed payload: ignore
+      }
+    };
+
     window.addEventListener("conversation-title-updated", handleTitleUpdated);
-    return () =>
+    window.addEventListener("storage", handleStorage);
+    return () => {
       window.removeEventListener(
         "conversation-title-updated",
         handleTitleUpdated
       );
+      window.removeEventListener("storage", handleStorage);
+    };
   }, []);
 
   const handleViewConversation = (conversation: ChatConversation) => {
@@ -232,6 +276,7 @@ export function useHistory(): UseHistoryReturn {
     handleDownload,
     // Utilities
     refreshConversations,
+    reloadConversations,
     search,
     setSearch,
     isLoading,
