@@ -44,6 +44,12 @@ pub struct CalendarEvent {
     /// Google: a Meet link is present. Graph: always false.
     #[serde(default)]
     pub has_meet_link: bool,
+    /// Graph `showAs`; filled by the Graph reader. Google sets `None`.
+    #[serde(default)]
+    pub show_as: Option<String>,
+    /// Google `eventType` (e.g. "workingLocation"); Graph sets `None`.
+    #[serde(default)]
+    pub event_type: Option<String>,
 }
 
 /// NO TOKEN FIELD, EVER - enforced by the test at the bottom of this file.
@@ -906,6 +912,8 @@ mod tests {
                     is_all_day: false,
                     own_response: "accepted".into(),
                     has_meet_link: false,
+                    show_as: None,
+                    event_type: None,
                     participants: vec![CalendarParticipant {
                         address: "cfo@acme.example".into(),
                         name: None,

@@ -8,21 +8,36 @@ use crate::graph::{CalendarEvent, CalendarParticipant};
 pub const EVENTS_ENDPOINT: &str = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
 
 /// The description is never requested.
-pub const EVENT_FIELDS: &str = "items(iCalUID,status,summary,start,end,originalStartTime,organizer(email,displayName,self),attendees(email,displayName,self,organizer,resource,optional,responseStatus),hangoutLink,conferenceData(conferenceSolution(key(type))))";
+pub const EVENT_FIELDS: &str = "nextPageToken,items(eventType,iCalUID,status,summary,start,end,originalStartTime,organizer(email,displayName,self),attendees(email,displayName,self,organizer,resource,optional,responseStatus),hangoutLink,conferenceData(conferenceSolution(key(type))))";
 
-pub fn events_url(start_iso: &str, end_iso: &str) -> String {
-    url::Url::parse_with_params(
-        EVENTS_ENDPOINT,
-        &[
-            ("timeMin", start_iso),
-            ("timeMax", end_iso),
-            ("singleEvents", "true"),
-            ("maxResults", "50"),
-            ("fields", EVENT_FIELDS),
-        ],
-    )
-    .map(String::from)
-    .expect("EVENTS_ENDPOINT is a valid URL")
+pub const EVENTS_PAGE_SIZE: u32 = 250;
+
+pub fn events_url(start_iso: &str, end_iso: &str, page_token: Option<&str>) -> String {
+    let page_size = EVENTS_PAGE_SIZE.to_string();
+    let mut params = vec![
+        ("timeMin", start_iso),
+        ("timeMax", end_iso),
+        ("singleEvents", "true"),
+        ("maxResults", page_size.as_str()),
+        ("fields", EVENT_FIELDS),
+    ];
+    if let Some(token) = page_token {
+        params.push(("pageToken", token));
+    }
+    url::Url::parse_with_params(EVENTS_ENDPOINT, &params)
+        .map(String::from)
+        .expect("EVENTS_ENDPOINT is a valid URL")
+}
+
+/// The cursor for the next page; absent or empty means this was the last.
+pub fn next_page_token(body: &str) -> Result<Option<String>, String> {
+    let json: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| BAD_RESPONSE.to_string())?;
+    Ok(json
+        .get("nextPageToken")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string))
 }
 
 /// `YYYY-MM-DD` to days since the epoch, with calendar validation.
@@ -255,6 +270,8 @@ pub fn parse_events(body: &str) -> Result<(Option<String>, Vec<CalendarEvent>), 
                     .pointer("/conferenceData/conferenceSolution/key/type")
                     .and_then(|v| v.as_str())
                     == Some("hangoutsMeet"),
+            show_as: None,
+            event_type: str_of(item, "eventType").map(str::to_string),
         });
     }
     Ok((self_address, events))
@@ -284,16 +301,36 @@ pub fn classify_events_status(status: u16, body: &str) -> &'static str {
     }
 }
 
-/// The raw body, so `parse_events` stays pure. No `nextPageToken` follow-up:
-/// the window is "what is happening now", so 50 events is ample.
-pub async fn fetch_events(access: &str, start_iso: &str, end_iso: &str) -> Result<String, String> {
+/// Every raw page body, so `parse_events` stays pure. Ranges span weeks, so
+/// every page is followed up to `MAX_CALENDAR_PAGES`; a cap hit is an error
+/// rather than a truncated list.
+pub async fn fetch_event_pages(
+    access: &str,
+    start_iso: &str,
+    end_iso: &str,
+) -> Result<Vec<String>, String> {
+    crate::graph::calendar::collect_pages(
+        crate::graph::calendar::MAX_CALENDAR_PAGES,
+        BAD_RESPONSE,
+        |token| fetch_one_page(access, start_iso, end_iso, token),
+        next_page_token,
+    )
+    .await
+}
+
+async fn fetch_one_page(
+    access: &str,
+    start_iso: &str,
+    end_iso: &str,
+    page_token: Option<String>,
+) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .timeout(super::GOOGLE_HTTP_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| NETWORK.to_string())?;
     let response = client
-        .get(events_url(start_iso, end_iso))
+        .get(events_url(start_iso, end_iso, page_token.as_deref()))
         .bearer_auth(access)
         .send()
         .await
@@ -518,10 +555,9 @@ mod tests {
 
     #[test]
     fn events_url_asks_for_single_events_and_never_the_description() {
-        let url = events_url("2026-11-12T09:00:00Z", "2026-11-12T10:00:00Z");
+        let url = events_url("2026-11-12T09:00:00Z", "2026-11-12T10:00:00Z", None);
         for needle in [
             "singleEvents=true",
-            "maxResults=50",
             "timeMin",
             "timeMax",
             "fields",
@@ -529,6 +565,42 @@ mod tests {
             assert!(url.contains(needle), "{needle}");
         }
         assert!(!url.contains("description"));
+    }
+
+    #[test]
+    fn events_url_pages_at_250_and_asks_for_next_token() {
+        let url = events_url("2026-11-12T09:00:00Z", "2026-11-12T10:00:00Z", None);
+        assert!(url.contains("maxResults=250"));
+        assert!(EVENT_FIELDS.contains("nextPageToken"));
+        assert!(EVENT_FIELDS.contains("eventType"));
+        assert!(!url.contains("pageToken"));
+    }
+
+    #[test]
+    fn events_url_carries_the_page_token() {
+        let url = events_url("a", "b", Some("abc=="));
+        assert!(url.contains("pageToken=abc%3D%3D"), "{url}");
+    }
+
+    #[test]
+    fn next_page_token_reads_absent_empty_and_present() {
+        assert_eq!(next_page_token("{}"), Ok(None));
+        assert_eq!(next_page_token(r#"{"nextPageToken":""}"#), Ok(None));
+        assert_eq!(
+            next_page_token(r#"{"nextPageToken":"x"}"#),
+            Ok(Some("x".to_string()))
+        );
+        assert_eq!(next_page_token("not json"), Err(BAD_RESPONSE.to_string()));
+    }
+
+    #[test]
+    fn parse_events_reads_event_type() {
+        let with = ONE_OFF.replacen('{', r#"{"eventType":"workingLocation","#, 1);
+        assert_eq!(
+            parse_events(&body(&with)).unwrap().1[0].event_type.as_deref(),
+            Some("workingLocation")
+        );
+        assert_eq!(parse_events(&body(ONE_OFF)).unwrap().1[0].event_type, None);
     }
 
     #[test]

@@ -262,14 +262,14 @@ where
 
 /// Testable core of `google_current_meetings`: the token, one 401
 /// refresh-and-retry, and the generation backstop.
-async fn fetch_with_refresh<Fe, FeFut, Rd, RdFut>(
+async fn fetch_with_refresh<T, Fe, FeFut, Rd, RdFut>(
     state: &GoogleState,
     fetch: Fe,
     refresh: Rd,
-) -> Result<String, String>
+) -> Result<T, String>
 where
     Fe: Fn(String) -> FeFut,
-    FeFut: Future<Output = Result<String, String>>,
+    FeFut: Future<Output = Result<T, String>>,
     Rd: Fn(Option<String>, u64) -> RdFut,
     RdFut: Future<Output = Result<String, String>>,
 {
@@ -315,11 +315,11 @@ pub async fn google_current_meetings(
     end_iso: String,
 ) -> Result<CurrentMeetings, String> {
     let state = app.state::<GoogleState>();
-    let body = fetch_with_refresh(
+    let bodies = fetch_with_refresh(
         &state,
         |access| {
             let (start, end) = (&start_iso, &end_iso);
-            async move { calendar::fetch_events(&access, start, end).await }
+            async move { calendar::fetch_event_pages(&access, start, end).await }
         },
         |stale, generation| {
             let (id, secret, state) = (&client_id, &client_secret, &state);
@@ -332,7 +332,13 @@ pub async fn google_current_meetings(
         },
     )
     .await?;
-    let (self_address, events) = calendar::parse_events(&body)?;
+    let mut self_address = None;
+    let mut events = Vec::new();
+    for body in &bodies {
+        let (page_address, page_events) = calendar::parse_events(body)?;
+        self_address = self_address.or(page_address);
+        events.extend(page_events);
+    }
     let own_address = state
         .session
         .lock()
@@ -776,7 +782,7 @@ mod tests {
         live(&state, "A");
         let fetches = AtomicUsize::new(0);
         let refreshes = AtomicUsize::new(0);
-        let result = fetch_with_refresh(
+        let result: Result<String, String> = fetch_with_refresh(
             &state,
             |_| {
                 fetches.fetch_add(1, Ordering::SeqCst);

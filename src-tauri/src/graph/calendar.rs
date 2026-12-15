@@ -8,6 +8,36 @@ use super::{CalendarEvent, CalendarParticipant, AUTH_REJECTED, BAD_RESPONSE, NET
 /// timezone database this crate deliberately does not carry.
 pub const PREFER_UTC: &str = "outlook.timezone=\"UTC\"";
 
+/// Page cap shared by the Google and Graph range reads.
+pub(crate) const MAX_CALENDAR_PAGES: usize = 10;
+
+/// Fetches every page of a paged read. `next_of` maps a body to the cursor
+/// for the next page. Hitting `max_pages` with a cursor left returns
+/// `cap_error`, never a partial list; the first failure is returned as is.
+pub(crate) async fn collect_pages<F, Fut, N>(
+    max_pages: usize,
+    cap_error: &str,
+    mut fetch_page: F,
+    next_of: N,
+) -> Result<Vec<String>, String>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>>,
+    N: Fn(&str) -> Result<Option<String>, String>,
+{
+    let mut bodies = Vec::new();
+    let mut cursor = None;
+    while bodies.len() < max_pages {
+        let body = fetch_page(cursor).await?;
+        cursor = next_of(&body)?;
+        bodies.push(body);
+        if cursor.is_none() {
+            return Ok(bodies);
+        }
+    }
+    Err(cap_error.to_string())
+}
+
 /// Days since 1970-01-01 for a proleptic Gregorian date. Howard Hinnant's
 /// `days_from_civil`, integer-only - which is why this crate needs no
 /// `chrono`/`time`/`chrono-tz` for a job that is one fixed layout.
@@ -221,6 +251,8 @@ pub fn parse_events(body: &str) -> Result<Vec<CalendarEvent>, String> {
             own_response,
             participants,
             has_meet_link: false,
+            show_as: None,
+            event_type: None,
         });
     }
     Ok(events)
@@ -278,6 +310,83 @@ pub async fn fetch_calendar_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn next_field(body: &str) -> Result<Option<String>, String> {
+        let v: serde_json::Value = serde_json::from_str(body).map_err(|_| "BAD".to_string())?;
+        Ok(v.get("next").and_then(|n| n.as_str()).map(str::to_string))
+    }
+
+    #[tokio::test]
+    async fn collect_pages_merges_pages_in_order() {
+        let pages = [r#"{"next":"a"}"#, r#"{"next":"b"}"#, r#"{}"#];
+        let seen = std::sync::Mutex::new(Vec::new());
+        let out = collect_pages(
+            10,
+            "GOOGLE_BAD_RESPONSE",
+            |c: Option<String>| {
+                let i = match c.as_deref() {
+                    None => 0,
+                    Some("a") => 1,
+                    _ => 2,
+                };
+                seen.lock().unwrap().push(c);
+                async move { Ok(pages[i].to_string()) }
+            },
+            next_field,
+        )
+        .await;
+        assert_eq!(out, Ok(pages.iter().map(|s| s.to_string()).collect()));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![None, Some("a".to_string()), Some("b".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn collect_pages_single_page_without_cursor() {
+        let out = collect_pages(
+            10,
+            "X",
+            |_| async { Ok("{}".to_string()) },
+            next_field,
+        )
+        .await;
+        assert_eq!(out, Ok(vec!["{}".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn collect_pages_cap_reached_is_an_error() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let out = collect_pages(
+            10,
+            "GOOGLE_BAD_RESPONSE",
+            |_| {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { Ok(r#"{"next":"t"}"#.to_string()) }
+            },
+            next_field,
+        )
+        .await;
+        assert_eq!(out, Err("GOOGLE_BAD_RESPONSE".to_string()));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 10);
+    }
+
+    #[tokio::test]
+    async fn collect_pages_later_page_failure_returns_no_partial_list() {
+        let out = collect_pages(
+            10,
+            "X",
+            |c: Option<String>| async move {
+                match c {
+                    None => Ok(r#"{"next":"a"}"#.to_string()),
+                    Some(_) => Err("GOOGLE_NETWORK".to_string()),
+                }
+            },
+            next_field,
+        )
+        .await;
+        assert_eq!(out, Err("GOOGLE_NETWORK".to_string()));
+    }
 
     #[test]
     fn parses_graph_utc_to_epoch_millis() {
