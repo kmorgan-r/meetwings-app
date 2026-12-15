@@ -78,6 +78,15 @@ describe("loadGraphConfig", () => {
     });
   });
 
+  // Parsed JSON of the wrong shape must not throw: the calendar range read
+  // relies on this never rejecting.
+  it("reports a blob of the wrong shape as unreadable, not a throw", async () => {
+    for (const blob of ["null", "5", '{"clientId":5}', '{"clientId":"abc","authority":{}}']) {
+      store.secureGet.mockResolvedValue(blob);
+      await expect(loadGraphConfigState()).resolves.toEqual({ state: "unreadable", config: null });
+    }
+  });
+
   it("reports nothing stored as absent, not unreadable", async () => {
     store.secureGet.mockResolvedValue(null);
     await expect(loadGraphConfigState()).resolves.toEqual({

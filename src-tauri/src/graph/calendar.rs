@@ -8,6 +8,36 @@ use super::{CalendarEvent, CalendarParticipant, AUTH_REJECTED, BAD_RESPONSE, NET
 /// timezone database this crate deliberately does not carry.
 pub const PREFER_UTC: &str = "outlook.timezone=\"UTC\"";
 
+/// Page cap shared by the Google and Graph range reads.
+pub(crate) const MAX_CALENDAR_PAGES: usize = 10;
+
+/// Fetches every page of a paged read. `next_of` maps a body to the cursor
+/// for the next page. Hitting `max_pages` with a cursor left returns
+/// `cap_error`, never a partial list; the first failure is returned as is.
+pub(crate) async fn collect_pages<F, Fut, N>(
+    max_pages: usize,
+    cap_error: &str,
+    mut fetch_page: F,
+    next_of: N,
+) -> Result<Vec<String>, String>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>>,
+    N: Fn(&str) -> Result<Option<String>, String>,
+{
+    let mut bodies = Vec::new();
+    let mut cursor = None;
+    while bodies.len() < max_pages {
+        let body = fetch_page(cursor).await?;
+        cursor = next_of(&body)?;
+        bodies.push(body);
+        if cursor.is_none() {
+            return Ok(bodies);
+        }
+    }
+    Err(cap_error.to_string())
+}
+
 /// Days since 1970-01-01 for a proleptic Gregorian date. Howard Hinnant's
 /// `days_from_civil`, integer-only - which is why this crate needs no
 /// `chrono`/`time`/`chrono-tz` for a job that is one fixed layout.
@@ -206,7 +236,11 @@ pub fn parse_events(body: &str) -> Result<Vec<CalendarEvent>, String> {
                         .unwrap_or("required")
                         .to_string(),
                     is_organizer: false,
-                    response: None,
+                    response: attendee
+                        .get("status")
+                        .and_then(|v| v.get("response"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
                 });
             }
         }
@@ -221,45 +255,71 @@ pub fn parse_events(body: &str) -> Result<Vec<CalendarEvent>, String> {
             own_response,
             participants,
             has_meet_link: false,
+            show_as: value
+                .get("showAs")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            event_type: None,
         });
     }
     Ok(events)
 }
 
-/// The raw body, so `parse_events` stays pure and testable. `start_iso` and
-/// `end_iso` come from the WEBVIEW - JavaScript already owns a clock and a
-/// correct `toISOString`, so no date library is needed on this side either.
-///
-/// `$top=50` with no `@odata.nextLink` follow-up: deliberate, not an
-/// oversight. The window this is queried over is narrow ("what is happening
-/// now"), so a mailbox would need 50+ concurrent/overlapping events in that
-/// window before a real meeting silently fell off the end.
-pub async fn fetch_calendar_view(
-    access_token: &str,
-    start_iso: &str,
-    end_iso: &str,
-) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .timeout(super::GRAPH_HTTP_TIMEOUT)
-        .build()
-        .map_err(|_| NETWORK.to_string())?;
-    let response = client
-        .get("https://graph.microsoft.com/v1.0/me/calendarView")
-        .query(&[
-            ("startDateTime", start_iso),
-            ("endDateTime", end_iso),
-            (
-                "$select",
-                "id,subject,start,end,isCancelled,isAllDay,responseStatus,organizer,attendees",
-            ),
-            ("$top", "50"),
-        ])
-        .bearer_auth(access_token)
-        .header("Prefer", PREFER_UTC)
-        .send()
-        .await
-        .map_err(|_| NETWORK.to_string())?;
+/// Asks Graph for immutable event ids, which survive a move between folders
+/// or calendars. The id format must never change again: Outlook snapshot keys
+/// and Notion page keys are derived from these ids.
+pub(crate) const PREFER_IMMUTABLE_ID: &str = "IdType=\"ImmutableId\"";
 
+const CALENDAR_VIEW_PAGE_SIZE: u32 = 100;
+const GRAPH_ORIGIN: &str = "https://graph.microsoft.com/";
+
+/// First page's URL. `start_iso` and `end_iso` come from the WEBVIEW -
+/// JavaScript already owns a clock and a correct `toISOString`, so no date
+/// library is needed on this side either.
+pub(crate) fn calendar_view_url(start_iso: &str, end_iso: &str) -> String {
+    let mut url =
+        url::Url::parse("https://graph.microsoft.com/v1.0/me/calendarView").expect("static url");
+    url.query_pairs_mut()
+        .append_pair("startDateTime", start_iso)
+        .append_pair("endDateTime", end_iso)
+        .append_pair(
+            "$select",
+            "id,subject,start,end,isCancelled,isAllDay,responseStatus,organizer,attendees,showAs",
+        )
+        .append_pair("$top", &CALENDAR_VIEW_PAGE_SIZE.to_string());
+    url.into()
+}
+
+/// One page request. A nextLink carries its own query, so it is used as is;
+/// the `Prefer` headers must be re-sent on every page.
+pub(crate) fn calendar_view_request(
+    client: &reqwest::Client,
+    access: &str,
+    url: &str,
+) -> reqwest::RequestBuilder {
+    client
+        .get(url)
+        .bearer_auth(access)
+        .header("Prefer", PREFER_UTC)
+        .header("Prefer", PREFER_IMMUTABLE_ID)
+}
+
+/// Reads `@odata.nextLink`. Only a Graph https link is followed: the bearer
+/// token is sent to whatever this returns.
+pub(crate) fn next_link(body: &str) -> Result<Option<String>, String> {
+    let json: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| BAD_RESPONSE.to_string())?;
+    match json.get("@odata.nextLink") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(link)) if link.starts_with(GRAPH_ORIGIN) => {
+            Ok(Some(link.clone()))
+        }
+        Some(_) => Err(BAD_RESPONSE.to_string()),
+    }
+}
+
+async fn fetch_page(request: reqwest::RequestBuilder) -> Result<String, String> {
+    let response = request.send().await.map_err(|_| NETWORK.to_string())?;
     match response.status().as_u16() {
         200 => response.text().await.map_err(|_| NETWORK.to_string()),
         // Surfaced so the caller can run its ONE refresh-and-retry.
@@ -275,9 +335,106 @@ pub async fn fetch_calendar_view(
     }
 }
 
+/// The raw page bodies, so `parse_events` stays pure and testable. Follows
+/// `@odata.nextLink` (only to graph.microsoft.com) up to `MAX_CALENDAR_PAGES`;
+/// hitting the cap, or any page failing, is an error - never a partial list.
+pub async fn fetch_calendar_view(
+    access_token: &str,
+    start_iso: &str,
+    end_iso: &str,
+) -> Result<Vec<String>, String> {
+    let client = reqwest::Client::builder()
+        .timeout(super::GRAPH_HTTP_TIMEOUT)
+        .build()
+        .map_err(|_| NETWORK.to_string())?;
+    let first = calendar_view_url(start_iso, end_iso);
+    collect_pages(
+        MAX_CALENDAR_PAGES,
+        BAD_RESPONSE,
+        |link| {
+            let request =
+                calendar_view_request(&client, access_token, link.as_deref().unwrap_or(&first));
+            fetch_page(request)
+        },
+        next_link,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn next_field(body: &str) -> Result<Option<String>, String> {
+        let v: serde_json::Value = serde_json::from_str(body).map_err(|_| "BAD".to_string())?;
+        Ok(v.get("next").and_then(|n| n.as_str()).map(str::to_string))
+    }
+
+    #[tokio::test]
+    async fn collect_pages_merges_pages_in_order() {
+        let pages = [r#"{"next":"a"}"#, r#"{"next":"b"}"#, r#"{}"#];
+        let seen = std::sync::Mutex::new(Vec::new());
+        let out = collect_pages(
+            10,
+            "GOOGLE_BAD_RESPONSE",
+            |c: Option<String>| {
+                let i = match c.as_deref() {
+                    None => 0,
+                    Some("a") => 1,
+                    _ => 2,
+                };
+                seen.lock().unwrap().push(c);
+                async move { Ok(pages[i].to_string()) }
+            },
+            next_field,
+        )
+        .await;
+        assert_eq!(out, Ok(pages.iter().map(|s| s.to_string()).collect()));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![None, Some("a".to_string()), Some("b".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn collect_pages_single_page_without_cursor() {
+        let out = collect_pages(10, "X", |_| async { Ok("{}".to_string()) }, next_field).await;
+        assert_eq!(out, Ok(vec!["{}".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn collect_pages_cap_reached_is_an_error() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let out = collect_pages(
+            10,
+            "GOOGLE_BAD_RESPONSE",
+            |_| {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { Ok(r#"{"next":"t"}"#.to_string()) }
+            },
+            next_field,
+        )
+        .await;
+        assert_eq!(out, Err("GOOGLE_BAD_RESPONSE".to_string()));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 10);
+    }
+
+    #[tokio::test]
+    async fn collect_pages_later_page_failure_returns_no_partial_list() {
+        let out = collect_pages(
+            10,
+            "X",
+            |c: Option<String>| async move {
+                match c {
+                    None => Ok(r#"{"next":"a"}"#.to_string()),
+                    Some(_) => Err("GOOGLE_NETWORK".to_string()),
+                }
+            },
+            next_field,
+        )
+        .await;
+        assert_eq!(out, Err("GOOGLE_NETWORK".to_string()));
+    }
 
     #[test]
     fn parses_graph_utc_to_epoch_millis() {
@@ -447,6 +604,85 @@ mod tests {
             r#""timeZone":"Pacific Standard Time""#,
         );
         assert_eq!(parse_events(&local), Err(BAD_RESPONSE.to_string()));
+    }
+
+    #[test]
+    fn every_page_request_sends_both_prefer_headers() {
+        for url in [
+            calendar_view_url("2026-09-01T00:00:00Z", "2026-09-08T00:00:00Z"),
+            "https://graph.microsoft.com/v1.0/me/calendarView?x=1".to_string(),
+        ] {
+            let req = calendar_view_request(&reqwest::Client::new(), "tok", &url)
+                .build()
+                .unwrap();
+            let prefer: Vec<_> = req.headers().get_all("Prefer").iter().collect();
+            assert_eq!(prefer, [PREFER_UTC, PREFER_IMMUTABLE_ID]);
+        }
+    }
+
+    #[test]
+    fn calendar_view_url_selects_show_as_and_pages_at_100() {
+        let url = url::Url::parse(&calendar_view_url("a", "b")).unwrap();
+        let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(q["$top"], "100");
+        assert!(q["$select"].split(',').any(|f| f == "showAs"));
+        assert_eq!(q["startDateTime"], "a");
+        assert_eq!(q["endDateTime"], "b");
+    }
+
+    #[test]
+    fn next_link_accepts_graph_and_rejects_other_hosts() {
+        assert_eq!(next_link(r#"{"value":[]}"#), Ok(None));
+        let ok = "https://graph.microsoft.com/v1.0/me/calendarView?$skiptoken=a";
+        assert_eq!(
+            next_link(&format!(r#"{{"@odata.nextLink":"{ok}"}}"#)),
+            Ok(Some(ok.to_string()))
+        );
+        for bad in [
+            r#"{"@odata.nextLink":"https://evil.example/x"}"#,
+            r#"{"@odata.nextLink":"http://graph.microsoft.com/v1.0/x"}"#,
+            "not json",
+        ] {
+            assert_eq!(next_link(bad), Err(BAD_RESPONSE.to_string()), "{bad}");
+        }
+    }
+
+    #[test]
+    fn parse_events_reads_attendee_status_response() {
+        let mut attendees = String::new();
+        for r in [
+            "accepted",
+            "declined",
+            "tentativelyAccepted",
+            "notResponded",
+            "none",
+        ] {
+            attendees.push_str(&format!(
+                r#"{{"type":"required","emailAddress":{{"address":"{r}@x.test"}},"status":{{"response":"{r}"}}}},"#
+            ));
+        }
+        attendees.push_str(r#"{"type":"required","emailAddress":{"address":"nostatus@x.test"}}"#);
+        let body = event_json(FILTERS)
+            .replace(r#""attendees":["#, &format!(r#""attendees":[{attendees},"#));
+        let ps = parse_events(&body).unwrap().remove(0).participants;
+        for p in &ps {
+            let want = p.address.strip_suffix("@x.test").unwrap();
+            match want {
+                "a" => assert_eq!(p.response.as_deref(), Some("accepted")),
+                "host" => assert_eq!(p.response, None),
+                "nostatus" => assert_eq!(p.response, None),
+                r => assert_eq!(p.response.as_deref(), Some(r)),
+            }
+        }
+        assert_eq!(ps.len(), 8);
+    }
+
+    #[test]
+    fn parse_events_reads_show_as() {
+        let with = parse_events(&event_json(&format!(r#"{FILTERS},"showAs":"oof""#))).unwrap();
+        assert_eq!(with[0].show_as.as_deref(), Some("oof"));
+        let without = parse_events(&event_json(FILTERS)).unwrap();
+        assert_eq!(without[0].show_as, None);
     }
 
     #[test]

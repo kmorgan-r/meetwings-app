@@ -106,3 +106,11 @@ export function pickCurrentMeeting(
   );
   return { kind: "several", candidates: ordered };
 }
+
+/** The one meeting to treat as current: the live slot, else the earliest candidate. */
+export function usablePick(events: CalendarEvent[], at: number): CalendarEvent | null {
+  const pick = pickCurrentMeeting(events, at);
+  if (pick.kind === "one") return pick.event;
+  if (pick.kind === "several") return slotEventAt(pick.candidates, at) ?? pick.candidates[0];
+  return null;
+}

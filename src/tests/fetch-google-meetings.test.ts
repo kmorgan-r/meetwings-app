@@ -6,7 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 const config = vi.hoisted(() => ({ loadGoogleConfigState: vi.fn() }));
 vi.mock("@/lib/storage/google-config.storage", () => config);
 
-import { fetchCurrentGoogleMeetings } from "@/lib/calendar/fetch-google-meetings";
+import { fetchCurrentGoogleMeetings, fetchGoogleMeetingsBetween } from "@/lib/calendar/fetch-google-meetings";
 
 const COMPLETE = {
   state: "complete" as const,
@@ -58,5 +58,25 @@ describe("fetchCurrentGoogleMeetings", () => {
       code: "GOOGLE_THROTTLED",
       config: "complete",
     });
+  });
+});
+
+describe("fetchGoogleMeetingsBetween", () => {
+  it("passes both bounds as ISO", async () => {
+    invoke.mockResolvedValue({ ownAddress: null, events: [] });
+    const s = Date.UTC(2026, 10, 1);
+    const e = Date.UTC(2026, 10, 8);
+    await fetchGoogleMeetingsBetween(s, e);
+    expect(invoke).toHaveBeenCalledWith("google_current_meetings", {
+      clientId: "cid",
+      clientSecret: "sec",
+      startIso: new Date(s).toISOString(),
+      endIso: new Date(e).toISOString(),
+    });
+  });
+
+  it("never rejects", async () => {
+    invoke.mockRejectedValue("boom");
+    await expect(fetchGoogleMeetingsBetween(0, 1)).resolves.toMatchObject({ kind: "error" });
   });
 });

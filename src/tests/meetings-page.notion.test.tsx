@@ -26,6 +26,18 @@ const history = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/database/chat-history.action", () => history);
 
+// The page's calendar and batched-read leaves: no calendar, no snapshots, no
+// digests (see helpers/meetings-page-mocks.ts).
+vi.mock("@/hooks/useCalendarRange", async () => (await import("./helpers/meetings-page-mocks")).calendarRangeModule);
+vi.mock(
+  "@/lib/database/calendar-snapshot.action",
+  async () => (await import("./helpers/meetings-page-mocks")).calendarSnapshotActionModule
+);
+vi.mock(
+  "@/lib/database/summary-digest.action",
+  async () => (await import("./helpers/meetings-page-mocks")).summaryDigestModule
+);
+
 vi.mock("@/lib/odoo/meeting-log-actions", () => ({
   retryMeetingLog: vi.fn(),
   assignMeetingLog: vi.fn(),

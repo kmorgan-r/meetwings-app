@@ -10,8 +10,7 @@ import {
 } from "@/components";
 import { getConversationById } from "@/lib";
 import { renameConversationManually } from "@/lib/database/chat-history.action";
-import { CONVERSATION_RENAMED_KEY } from "@/lib/chat-constants";
-import { safeLocalStorage } from "@/lib/storage/helper";
+import { announceConversationTitle } from "@/lib/conversation-title-announce";
 import { ChatConversation } from "@/types";
 import {
   Download,
@@ -168,17 +167,7 @@ const View = () => {
     }
     setIsRenamingTitle(false);
 
-    // BOTH channels, same pair the list row fires: the in-window event this
-    // component's own listener above also consumes, and the localStorage key
-    // the overlay webview reads. The timestamp is a nonce so a repeat rename
-    // to the same title still produces a `storage` event on the overlay side.
-    window.dispatchEvent(
-      new CustomEvent("conversation-title-updated", { detail: { id, title: trimmed } })
-    );
-    safeLocalStorage.setItem(
-      CONVERSATION_RENAMED_KEY,
-      JSON.stringify({ id, title: trimmed, timestamp: Date.now() })
-    );
+    announceConversationTitle({ id, title: trimmed, titleSource: "manual" });
   };
 
   return (

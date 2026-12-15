@@ -24,7 +24,7 @@ function generateId(): string {
   return crypto.randomUUID();
 }
 
-function safeJsonParse<T>(json: string | null, fallback: T): T {
+export function safeJsonParse<T>(json: string | null, fallback: T): T {
   if (!json) return fallback;
   try {
     return JSON.parse(json) as T;

@@ -11,7 +11,9 @@ async function rawExecute(sql: string, params?: unknown[]) {
   db.run(sql, (params ?? []) as never[]);
   return { rowsAffected: db.getRowsModified(), lastInsertId: 0 };
 }
+let failing = false;
 async function rawSelect(sql: string, params?: unknown[]) {
+  if (failing) throw new Error("db down");
   const stmt = db.prepare(sql);
   stmt.bind((params ?? []) as never[]);
   const out: Record<string, unknown>[] = [];
@@ -27,6 +29,7 @@ vi.mock("@/lib/database/config", () => ({
 import {
   deleteCalendarSnapshot,
   getCalendarSnapshot,
+  listCalendarSnapshots,
   saveCalendarSnapshot,
 } from "@/lib/database/calendar-snapshot.action";
 import { deleteAllConversations, deleteConversation } from "@/lib/database/chat-history.action";
@@ -40,7 +43,8 @@ function snap(key: string): CalendarSnapshot {
     startMs: NOW,
     endMs: NOW + 1_800_000,
     ownAddress: "me@example.com",
-    participants: [{ address: "ann@example.com", name: "Ann" }],
+    participants: [{ address: "ann@example.com", name: "Ann", response: null }],
+    source: "google",
   };
 }
 
@@ -49,6 +53,7 @@ function addConversation(id: string) {
 }
 
 beforeEach(async () => {
+  failing = false;
   const wasmBinary = fs.readFileSync(
     path.resolve(__dirname, "../../node_modules/sql.js/dist/sql-wasm.wasm")
   );
@@ -119,5 +124,27 @@ describe("calendar snapshot storage", () => {
   it("a corrupt row reads as null", async () => {
     db.run("INSERT INTO calendar_snapshots VALUES ('c1', '{not json', 1)");
     expect(await getCalendarSnapshot("c1")).toBeNull();
+  });
+});
+
+describe("listCalendarSnapshots", () => {
+  it("returns one entry per row and skips unparseable json", async () => {
+    await saveCalendarSnapshot("c1", snap("e1"), NOW);
+    await saveCalendarSnapshot("c2", snap("e2"), NOW);
+    db.run("INSERT INTO calendar_snapshots VALUES ('c3', '{not json', 1)");
+    const map = await listCalendarSnapshots();
+    expect([...(map?.keys() ?? [])].sort()).toEqual(["c1", "c2"]);
+    expect(map?.get("c2")).toEqual(snap("e2"));
+  });
+
+  it("an empty table gives an empty map", async () => {
+    expect((await listCalendarSnapshots())?.size).toBe(0);
+  });
+
+  it("resolves null when the database throws", async () => {
+    failing = true;
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await listCalendarSnapshots()).toBeNull();
+    err.mockRestore();
   });
 });

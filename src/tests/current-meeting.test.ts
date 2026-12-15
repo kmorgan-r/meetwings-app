@@ -6,6 +6,7 @@ import {
   isMeetingEvent,
   pickCurrentMeeting,
   slotEventAt,
+  usablePick,
 } from "@/lib/calendar/current-meeting";
 import type { CalendarEvent, CalendarParticipant } from "@/types";
 
@@ -318,5 +319,37 @@ describe("slotEventAt", () => {
     expect(slotEventAt([], NOW)).toBeNull();
     const over = event({ startMs: NOW - 60 * MIN, endMs: NOW - 30 * MIN });
     expect(slotEventAt([over], NOW)).toBeNull();
+  });
+});
+
+describe("usablePick", () => {
+  const two = (id: string, startMs: number, endMs: number) =>
+    event({
+      id,
+      startMs,
+      endMs,
+      participants: [participant("a@x.com"), participant("b@x.com")],
+    });
+  const at = NOW;
+
+  it("returns the one candidate", () => {
+    const e = two("a", NOW - 5 * MIN, NOW + 25 * MIN);
+    expect(usablePick([e], at)).toBe(e);
+  });
+
+  it("picks the latest-started candidate containing at", () => {
+    const a = two("a", NOW - 20 * MIN, NOW + 40 * MIN);
+    const b = two("b", NOW - 10 * MIN, NOW + 50 * MIN);
+    expect(usablePick([a, b], at)).toBe(b);
+  });
+
+  it("falls back to the earliest candidate when none contains at", () => {
+    const a = two("a", NOW + 2 * MIN, NOW + 32 * MIN);
+    const b = two("b", NOW + 4 * MIN, NOW + 34 * MIN);
+    expect(usablePick([b, a], at)).toBe(a);
+  });
+
+  it("returns null for none", () => {
+    expect(usablePick([], at)).toBeNull();
   });
 });

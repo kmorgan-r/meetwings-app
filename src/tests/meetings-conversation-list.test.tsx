@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ConversationListItem } from "@/types";
+import { mergeMeetings, splitList, type DayGroup } from "@/lib/meetings/merge-meetings";
 import { ConversationList } from "@/pages/meetings/components/ConversationList";
 
 // ConversationList's page never sets `renamingId` yet - nothing in the app
@@ -23,12 +24,20 @@ function conversation(over: Partial<ConversationListItem> = {}): ConversationLis
   };
 }
 
+/** The page's own pipeline over plain conversations: no calendar, snapshots or digests. */
+function groupsOf(conversations: ConversationListItem[]): DayGroup[] {
+  const now = NEWER_DATE + 86_400_000;
+  const input = { conversations, snapshots: new Map(), digests: new Map(), google: null, outlook: null, now };
+  return splitList(mergeMeetings(input, []), now, now).past;
+}
+
 describe("ConversationList", () => {
   // The list gets a count from listConversations, not the messages themselves.
   it("shows each row's message count", () => {
     render(
       <ConversationList
-        conversations={[conversation({ messageCount: 42 })]}
+        groups={groupsOf([conversation({ messageCount: 42 })])}
+        todayKey=""
         search=""
         badges={new Map()}
         whoNames={new Map()}
@@ -52,7 +61,8 @@ describe("ConversationList", () => {
 
     render(
       <ConversationList
-        conversations={[matching, nonMatching]}
+        groups={groupsOf([matching, nonMatching])}
+        todayKey=""
         search="quarterly"
         badges={new Map()}
         whoNames={new Map()}
@@ -79,7 +89,8 @@ describe("ConversationList", () => {
 
     render(
       <ConversationList
-        conversations={[matching, beingRenamed]}
+        groups={groupsOf([matching, beingRenamed])}
+        todayKey=""
         search="zzz-no-match"
         badges={new Map()}
         whoNames={new Map()}
@@ -108,7 +119,8 @@ describe("ConversationList", () => {
 
     render(
       <ConversationList
-        conversations={[beingRenamed]}
+        groups={groupsOf([beingRenamed])}
+        todayKey=""
         search="zzz-no-match"
         badges={new Map()}
         whoNames={new Map()}
@@ -134,7 +146,8 @@ describe("ConversationList", () => {
 
     render(
       <ConversationList
-        conversations={[matching, nonMatching]}
+        groups={groupsOf([matching, nonMatching])}
+        todayKey=""
         search="quarterly"
         badges={new Map()}
         whoNames={new Map()}
@@ -160,7 +173,8 @@ describe("ConversationList", () => {
 
     render(
       <ConversationList
-        conversations={[beingRenamed, sameDay]}
+        groups={groupsOf([beingRenamed, sameDay])}
+        todayKey=""
         search="zzz-no-match"
         badges={new Map()}
         whoNames={new Map()}
@@ -189,7 +203,8 @@ describe("ConversationList", () => {
 
     render(
       <ConversationList
-        conversations={[withJane, withoutJane]}
+        groups={groupsOf([withJane, withoutJane])}
+        todayKey=""
         search="jane"
         badges={new Map()}
         whoNames={new Map([["c1", "Jane Doe"]])}
@@ -212,7 +227,8 @@ describe("ConversationList", () => {
 
     render(
       <ConversationList
-        conversations={[withJane]}
+        groups={groupsOf([withJane])}
+        todayKey=""
         search="JANE"
         badges={new Map()}
         whoNames={new Map([["c1", "Jane Doe"]])}
@@ -234,7 +250,8 @@ describe("ConversationList", () => {
 
     render(
       <ConversationList
-        conversations={[withJane]}
+        groups={groupsOf([withJane])}
+        todayKey=""
         search=""
         badges={new Map([["c1", { status: "sent", count: 1 }]])}
         whoNames={new Map([["c1", "Jane Doe"]])}
@@ -258,7 +275,8 @@ describe("ConversationList", () => {
 
     render(
       <ConversationList
-        conversations={[withoutWho]}
+        groups={groupsOf([withoutWho])}
+        todayKey=""
         search=""
         badges={new Map([["c1", { status: "unassigned", count: 1 }]])}
         whoNames={new Map()}

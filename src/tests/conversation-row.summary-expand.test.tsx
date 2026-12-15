@@ -28,6 +28,11 @@ function baseProps(over: Partial<ConversationRowProps>): ConversationRowProps {
     onStartRename: vi.fn(),
     onCommitRename: vi.fn(async () => true),
     onCancelRename: vi.fn(),
+    participantsJson: "[]",
+    participantsFromTranscript: false,
+    summaryLine: "",
+    sourceLabel: "",
+    aiSuggestedTitle: null,
     ...over,
   };
 }

@@ -46,6 +46,18 @@ const history = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/database/chat-history.action", () => history);
 
+// The page's calendar and batched-read leaves: no calendar, no snapshots, no
+// digests (see helpers/meetings-page-mocks.ts).
+vi.mock("@/hooks/useCalendarRange", async () => (await import("./helpers/meetings-page-mocks")).calendarRangeModule);
+vi.mock(
+  "@/lib/database/calendar-snapshot.action",
+  async () => (await import("./helpers/meetings-page-mocks")).calendarSnapshotActionModule
+);
+vi.mock(
+  "@/lib/database/summary-digest.action",
+  async () => (await import("./helpers/meetings-page-mocks")).summaryDigestModule
+);
+
 // `View.tsx` (the header-rename suite below) calls this hook for its own
 // message-loading and completion plumbing, none of which that suite exercises
 // - only the rename control in `rightSlot` and the `[]`-deped title listener
@@ -587,7 +599,7 @@ describe("renaming a conversation from the list", () => {
       expect(found).toBeDefined();
       return found!;
     });
-    expect(titleEvent.detail).toEqual({ id: "c1", title: "New name" });
+    expect(titleEvent.detail).toEqual({ id: "c1", title: "New name", titleSource: "manual" });
 
     const renamedCall = await waitFor(() => {
       const found = setItemSpy.mock.calls.find(([key]) => key === CONVERSATION_RENAMED_KEY);
@@ -777,7 +789,7 @@ describe("renaming a conversation from the queue strip", () => {
       expect(found).toBeDefined();
       return found!;
     });
-    expect(titleEvent.detail).toEqual({ id: "c1", title: "Renamed from the strip" });
+    expect(titleEvent.detail).toEqual({ id: "c1", title: "Renamed from the strip", titleSource: "manual" });
 
     const renamedCall = await waitFor(() => {
       const found = setItemSpy.mock.calls.find(([key]) => key === CONVERSATION_RENAMED_KEY);
@@ -1016,7 +1028,7 @@ describe("renaming a conversation from the header", () => {
       expect(found).toBeDefined();
       return found!;
     });
-    expect(titleEvent.detail).toEqual({ id: "c1", title: "New header title" });
+    expect(titleEvent.detail).toEqual({ id: "c1", title: "New header title", titleSource: "manual" });
 
     const renamedCall = await waitFor(() => {
       const found = setItemSpy.mock.calls.find(([key]) => key === CONVERSATION_RENAMED_KEY);

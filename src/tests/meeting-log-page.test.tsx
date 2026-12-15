@@ -88,6 +88,18 @@ const history = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/database/chat-history.action", () => history);
 
+// The page's calendar and batched-read leaves: no calendar, no snapshots, no
+// digests (see helpers/meetings-page-mocks.ts).
+vi.mock("@/hooks/useCalendarRange", async () => (await import("./helpers/meetings-page-mocks")).calendarRangeModule);
+vi.mock(
+  "@/lib/database/calendar-snapshot.action",
+  async () => (await import("./helpers/meetings-page-mocks")).calendarSnapshotActionModule
+);
+vi.mock(
+  "@/lib/database/summary-digest.action",
+  async () => (await import("./helpers/meetings-page-mocks")).summaryDigestModule
+);
+
 // AssignDialog's own two live dependencies. Mocked at the LEAF, not at
 // `@/lib/odoo`: the barrel re-exports both, so the mock is what every importer
 // sees, and mocking the barrel would have to restate a dozen unrelated exports.
@@ -131,15 +143,22 @@ vi.mock("@/contexts", () => ({ useApp: () => appState.current }));
 
 // The focus listener. Captured so a test can fire it, and so the blur payload
 // can be fired at it - onFocusChanged fires on blur too.
-const focus = vi.hoisted(() => ({
-  handler: null as null | ((event: { payload: boolean }) => void),
-  unlisten: vi.fn(),
-}));
+// A registry, not one slot: the queue and the page's snapshot and digest
+// reads each subscribe to focus, and `handler` fans a focus out to all of them.
+const focus = vi.hoisted(() => {
+  const handlers = new Set<(event: { payload: boolean }) => void>();
+  return {
+    handlers,
+    handler: (event: { payload: boolean }) => {
+      for (const cb of [...handlers]) cb(event);
+    },
+  };
+});
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({
     onFocusChanged: async (cb: (event: { payload: boolean }) => void) => {
-      focus.handler = cb;
-      return focus.unlisten;
+      focus.handlers.add(cb);
+      return () => focus.handlers.delete(cb);
     },
   }),
 }));
@@ -335,7 +354,7 @@ beforeEach(() => {
   // mockResolvedValue from one test would still be in force for every test
   // after it. Re-establish every default explicitly.
   vi.clearAllMocks();
-  focus.handler = null;
+  focus.handlers.clear();
   appState.current = {
     allAiProviders: [PROVIDER],
     selectedAIProvider: SELECTED,
