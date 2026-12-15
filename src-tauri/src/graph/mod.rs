@@ -24,7 +24,8 @@ pub struct CalendarParticipant {
     pub r#type: String,
     pub is_organizer: bool,
     /// The invitee's RSVP ("accepted", "declined", ...). Google fills it from
-    /// `responseStatus`; Graph sets `None`.
+    /// `responseStatus`, Graph from the attendee's `status.response`; the
+    /// Graph organizer stays `None`.
     pub response: Option<String>,
 }
 
@@ -788,8 +789,8 @@ pub async fn graph_current_meetings(
     }
 
     let access = token.ok_or_else(|| NOT_CONNECTED.to_string())?;
-    let body = match calendar::fetch_calendar_view(&access, &start_iso, &end_iso).await {
-        Ok(body) => body,
+    let bodies = match calendar::fetch_calendar_view(&access, &start_iso, &end_iso).await {
+        Ok(bodies) => bodies,
         // ONE refresh-and-retry on a 401, then give up. A second 401 after a
         // fresh token is a real authorization failure - scopes or tenant
         // policy changed - and the refresh token is RETAINED.
@@ -848,9 +849,13 @@ pub async fn graph_current_meetings(
         .unwrap_or_else(|e| e.into_inner())
         .own_address
         .clone();
+    let mut events = Vec::new();
+    for body in &bodies {
+        events.extend(calendar::parse_events(body)?);
+    }
     Ok(CurrentMeetings {
         own_address,
-        events: calendar::parse_events(&body)?,
+        events,
     })
 }
 
