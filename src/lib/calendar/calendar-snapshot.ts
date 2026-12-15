@@ -11,9 +11,13 @@ export const MAX_ATTENDEE_TEXT = 100;
 export const MAX_ATTENDEES = 50;
 export const MAX_SUBJECT = 200;
 
+export type SnapshotSource = "google" | "outlook";
+
 export interface SnapshotParticipant {
   address: string;
   name: string | null;
+  /** The provider's raw response string; null on rows saved before it was stored. */
+  response?: string | null;
 }
 
 export interface CalendarSnapshot {
@@ -23,6 +27,7 @@ export interface CalendarSnapshot {
   endMs: number;
   ownAddress: string | null;
   participants: SnapshotParticipant[];
+  source?: SnapshotSource | null;
 }
 
 export interface AttendeeGroups {
@@ -43,6 +48,12 @@ function displayText(raw: string): string {
   return raw.slice(0, MAX_ATTENDEE_TEXT - 1) + "…";
 }
 
+/** True for the two provider spellings of "maybe". */
+export function isTentative(response: string | null | undefined): boolean {
+  const r = response?.toLowerCase();
+  return r === "tentative" || r === "tentativelyaccepted";
+}
+
 function displayOf(participant: SnapshotParticipant): string {
   const name = participant.name === null ? "" : participant.name.trim();
   return name === "" ? participant.address.trim() : name;
@@ -60,11 +71,12 @@ function displayOf(participant: SnapshotParticipant): string {
  */
 export function buildSnapshot(
   event: CalendarEvent,
-  ownAddress: string | null
+  ownAddress: string | null,
+  source: SnapshotSource
 ): CalendarSnapshot {
   const participants = participantsOf(event)
     .filter((p) => p.response?.toLowerCase() !== "declined")
-    .map((p) => ({ address: p.address, name: p.name }));
+    .map((p) => ({ address: p.address, name: p.name, response: p.response ?? null }));
   return {
     key: event.id,
     subject: event.subject === null ? null : event.subject.slice(0, MAX_SUBJECT),
@@ -72,6 +84,7 @@ export function buildSnapshot(
     endMs: event.endMs,
     ownAddress,
     participants,
+    source,
   };
 }
 
@@ -107,6 +120,7 @@ export function parseSnapshot(json: string | null): CalendarSnapshot | null {
     participants.push({
       address: entry.address,
       name: entry.name as string | null,
+      response: typeof entry.response === "string" ? entry.response : null,
     });
   }
   return {
@@ -116,6 +130,7 @@ export function parseSnapshot(json: string | null): CalendarSnapshot | null {
     endMs: obj.endMs,
     ownAddress: typeof obj.ownAddress === "string" ? obj.ownAddress : null,
     participants,
+    source: obj.source === "google" || obj.source === "outlook" ? obj.source : null,
   };
 }
 
@@ -133,20 +148,29 @@ export function parseSnapshot(json: string | null): CalendarSnapshot | null {
  * list the snapshot's participant order, i.e. invite order, is kept.
  */
 export function groupAttendees(snapshot: CalendarSnapshot): AttendeeGroups {
+  return groupParticipants(snapshot, (p) => displayText(displayOf(p)));
+}
+
+/** groupAttendees' grouping and capping, generic over what each person renders as. */
+export function groupParticipants<T>(
+  snapshot: CalendarSnapshot,
+  view: (p: SnapshotParticipant, isOwn: boolean) => T
+): { teamLabel: string; team: T[]; external: { domain: string; people: T[] }[]; otherGuests: T[]; omitted: number } {
   const own = snapshot.ownAddress === null ? null : normalizeAddress(snapshot.ownAddress);
   const ownDomain = own === null ? null : domainOf(own);
   const teamDomain =
     ownDomain !== null && !FREE_MAIL.has(ownDomain) ? ownDomain : null;
   const teamLabel = teamDomain === null ? "Team" : `Team (${teamDomain})`;
 
-  const team: string[] = [];
-  const byDomain = new Map<string, string[]>();
-  const otherGuests: string[] = [];
+  const team: T[] = [];
+  const byDomain = new Map<string, T[]>();
+  const otherGuests: T[] = [];
 
   for (const participant of snapshot.participants) {
     const key = normalizeAddress(participant.address);
-    const text = displayText(displayOf(participant));
-    if (own !== null && key === own) {
+    const isOwn = own !== null && key === own;
+    const text = view(participant, isOwn);
+    if (isOwn) {
       team.push(text);
       continue;
     }
@@ -168,7 +192,7 @@ export function groupAttendees(snapshot: CalendarSnapshot): AttendeeGroups {
   // then other guests. Whoever the budget cannot cover is counted, never a
   // surprise to the reader - just absent.
   let budget = MAX_ATTENDEES;
-  const cap = (list: string[]): { kept: string[]; dropped: number } => {
+  const cap = (list: T[]): { kept: T[]; dropped: number } => {
     if (list.length <= budget) {
       budget -= list.length;
       return { kept: list, dropped: 0 };
@@ -182,7 +206,7 @@ export function groupAttendees(snapshot: CalendarSnapshot): AttendeeGroups {
   const teamCapped = cap(team);
   const domains = [...byDomain.keys()].sort();
   let omitted = teamCapped.dropped;
-  const external: { domain: string; people: string[] }[] = [];
+  const external: { domain: string; people: T[] }[] = [];
   for (const domain of domains) {
     const capped = cap(byDomain.get(domain) ?? []);
     omitted += capped.dropped;

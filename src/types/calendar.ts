@@ -54,7 +54,7 @@ export interface CalendarParticipant {
    * says which side a participant came from.
    */
   isOrganizer: boolean;
-  /** Google's per-guest responseStatus; Graph leaves it null. */
+  /** The provider's per-guest response, raw: Google responseStatus, Graph status.response (organizer stays null). */
   response?: string | null;
 }
 
@@ -75,6 +75,10 @@ export interface CalendarEvent {
   isAllDay: boolean;
   /** The signed-in user's own responseStatus.response, verbatim from Graph. */
   ownResponse: string;
+  /** Graph showAs, verbatim; Google leaves it null. */
+  showAs?: string | null;
+  /** Google eventType (e.g. workingLocation, outOfOffice); Graph leaves it null. */
+  eventType?: string | null;
   /** organizer + attendees, unfiltered and undeduped. participantsOf does both. */
   participants: CalendarParticipant[];
   /** Google: Meet link present; Graph: always false. */

@@ -40,7 +40,8 @@ function snap(key: string): CalendarSnapshot {
     startMs: NOW,
     endMs: NOW + 1_800_000,
     ownAddress: "me@example.com",
-    participants: [{ address: "ann@example.com", name: "Ann" }],
+    participants: [{ address: "ann@example.com", name: "Ann", response: null }],
+    source: "google",
   };
 }
 

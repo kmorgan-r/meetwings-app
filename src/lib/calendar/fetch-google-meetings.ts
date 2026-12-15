@@ -9,9 +9,10 @@ export type FetchGoogleMeetingsResult =
   | { kind: "absent" }
   | { kind: "error"; code: GoogleErrorCode; config: Exclude<GoogleConfigState["state"], "absent"> };
 
-/** The Google calendar read. Never rejects. */
-export async function fetchCurrentGoogleMeetings(
-  now: number = Date.now()
+/** The Google calendar read for a range. Never rejects. */
+export async function fetchGoogleMeetingsBetween(
+  startMs: number,
+  endMs: number
 ): Promise<FetchGoogleMeetingsResult> {
   const config = await loadGoogleConfigState();
   if (config.state === "absent") return { kind: "absent" };
@@ -22,11 +23,17 @@ export async function fetchCurrentGoogleMeetings(
     const response = await invoke<CurrentMeetings>("google_current_meetings", {
       clientId: config.config.clientId,
       clientSecret: config.config.clientSecret,
-      startIso: new Date(now - QUERY_WINDOW_MS).toISOString(),
-      endIso: new Date(now + QUERY_WINDOW_MS).toISOString(),
+      startIso: new Date(startMs).toISOString(),
+      endIso: new Date(endMs).toISOString(),
     });
     return { kind: "ok", events: response.events, ownAddress: response.ownAddress };
   } catch (err) {
     return { kind: "error", code: toGoogleCode(err), config: "complete" };
   }
+}
+
+export function fetchCurrentGoogleMeetings(
+  now: number = Date.now()
+): Promise<FetchGoogleMeetingsResult> {
+  return fetchGoogleMeetingsBetween(now - QUERY_WINDOW_MS, now + QUERY_WINDOW_MS);
 }

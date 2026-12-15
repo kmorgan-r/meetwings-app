@@ -327,7 +327,7 @@ describe("runNotionTick", () => {
 describe("calendar snapshot copy at send creation", () => {
   const event = (startMs: number, endMs: number): CalendarSnapshot => ({
     key: "ev1", subject: "Sync", startMs, endMs, ownAddress: "me@example.org",
-    participants: [{ address: "me@example.org", name: "Me" }, { address: "you@example.org", name: null }],
+    participants: [{ address: "me@example.org", name: "Me", response: null }, { address: "you@example.org", name: null, response: null }], source: "google",
   });
   const calJson = async (id: string) => (await rawSelect("SELECT calendar_json FROM notion_sends WHERE id=?", [id]))[0].calendar_json as string | null;
 

@@ -5,6 +5,7 @@ import {
   MAX_SUBJECT,
   buildSnapshot,
   groupAttendees,
+  isTentative,
   parseSnapshot,
 } from "@/lib/calendar/calendar-snapshot";
 import type { CalendarEvent, CalendarParticipant } from "@/types";
@@ -291,7 +292,8 @@ describe("parseSnapshot", () => {
           participant("amy@acme.com"),
         ],
       }),
-      "me@example.org"
+      "me@example.org",
+      "google"
     );
     expect(parseSnapshot(JSON.stringify(snap))).toEqual(snap);
     expect(parseSnapshot(null)).toBeNull();
@@ -311,5 +313,73 @@ describe("parseSnapshot", () => {
     expect(
       parseSnapshot('{"key":"e1","startMs":1,"endMs":2,"participants":[null]}')
     ).toBeNull();
+  });
+});
+
+describe("snapshot source and response", () => {
+  const snap = (extra: string, resp = "") =>
+    JSON.stringify({
+      key: "k",
+      startMs: 1,
+      endMs: 2,
+      participants: [{ address: "a@x.com", name: null, ...(resp ? JSON.parse(resp) : {}) }],
+      ...(extra ? JSON.parse(extra) : {}),
+    });
+
+  it("parseSnapshot reads source google and outlook", () => {
+    expect(parseSnapshot(snap('{"source":"google"}'))?.source).toBe("google");
+    expect(parseSnapshot(snap('{"source":"outlook"}'))?.source).toBe("outlook");
+  });
+
+  it("parseSnapshot maps an unknown source to null", () => {
+    expect(parseSnapshot(snap('{"source":"yahoo"}'))?.source).toBeNull();
+  });
+
+  it("parseSnapshot leaves a non-string response null", () => {
+    expect(parseSnapshot(snap("", '{"response":3}'))?.participants[0].response).toBeNull();
+  });
+
+  it("parseSnapshot reads an old row lacking source and response", () => {
+    const parsed = parseSnapshot(snap(""));
+    expect(parsed?.source).toBeNull();
+    expect(parsed?.participants.every((p) => p.response === null)).toBe(true);
+  });
+
+  it("buildSnapshot -> parseSnapshot round-trips source and response", () => {
+    const built = buildSnapshot(
+      event({
+        participants: [
+          participant("me@x.com"),
+          participant("g@y.com", { response: "tentativelyAccepted" }),
+        ],
+      }),
+      "me@x.com",
+      "outlook"
+    );
+    const parsed = parseSnapshot(JSON.stringify(built));
+    expect(parsed?.source).toBe("outlook");
+    expect(parsed?.participants.find((p) => p.address === "g@y.com")?.response).toBe(
+      "tentativelyAccepted"
+    );
+  });
+
+  it("buildSnapshot drops declined Outlook guests", () => {
+    const built = buildSnapshot(
+      event({
+        participants: [
+          participant("me@x.com"),
+          participant("no@y.com", { response: "declined" }),
+        ],
+      }),
+      "me@x.com",
+      "outlook"
+    );
+    expect(built.participants.map((p) => p.address)).toEqual(["me@x.com"]);
+  });
+
+  it("isTentative is true for tentative and tentativelyAccepted only", () => {
+    expect(isTentative("tentative")).toBe(true);
+    expect(isTentative("TentativelyAccepted")).toBe(true);
+    for (const v of ["accepted", "declined", null, undefined]) expect(isTentative(v)).toBe(false);
   });
 });

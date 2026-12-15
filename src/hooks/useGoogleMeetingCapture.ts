@@ -190,7 +190,7 @@ export function useGoogleMeetingCapture(inputs: GoogleMeetingCaptureInputs): voi
       }
       pending.current =
         result.kind === "ok" && pick?.kind === "one"
-          ? { kind: "save", snapshot: buildSnapshot(pick.event, result.ownAddress) }
+          ? { kind: "save", snapshot: buildSnapshot(pick.event, result.ownAddress, "google") }
           : { kind: "delete" };
       flush();
       if (!o) return;
