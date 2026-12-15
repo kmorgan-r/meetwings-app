@@ -408,6 +408,33 @@ describe("the grid: blocks", () => {
     for (const k of ["c1", "c2", "g:gs", "g:gb"]) expect(block(k)).toHaveClass("opacity-30");
   });
 
+  it("search keeps a block whose Odoo contact matches undimmed", async () => {
+    odooStorage.loadOdooConfigState.mockResolvedValue({
+      state: "complete",
+      config: { url: "http://h:8069", db: "odoo", login: "bob", apiKey: "k" },
+    });
+    contacts.listContacts.mockResolvedValue([
+      {
+        id: 7, name: "Ada Lovelace", email: "ada@example.com", phone: null, companyName: null,
+        parentId: null, isCompany: false, active: true, writeDate: "2024-01-01",
+        isColleague: false, lastMeetingAt: null,
+      },
+    ]);
+    db.listConversationBadgeRows.mockResolvedValue([
+      { id: "b1", conversationId: "c2", status: "sent", instance: "http://h:8069|odoo", contact_id: 7, lead_id: null, targets: [] },
+    ]);
+    await renderCalendar();
+    // The who name is loaded once the badge shows on the selected recording.
+    fireEvent.click(block("c2")!);
+    await waitFor(() => expect(panel().querySelector("[data-badge-status]")?.textContent).toContain("Ada Lovelace"));
+
+    // Neither the title nor the transcript names say "lovelace"; only the Odoo contact does.
+    search("lovelace");
+
+    expect(block("c2")).not.toHaveClass("opacity-30");
+    for (const k of ["c1", "g:gm", "g:gs", "g:gb"]) expect(block(k)).toHaveClass("opacity-30");
+  });
+
   it("weekend columns appear only when an event falls there", async () => {
     await renderCalendar();
     expect(columns()).toEqual(["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18"]);

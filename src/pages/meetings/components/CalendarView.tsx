@@ -97,6 +97,7 @@ export function CalendarView({
           items={weekItems}
           weekStartMs={weekStart}
           search={search}
+          whoNames={whoNames}
           selectedKey={selectedKey}
           onSelect={setSelectedKey}
           onPrev={onPrev}

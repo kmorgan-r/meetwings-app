@@ -309,6 +309,21 @@ export function mergeMeetings(input: MergeInput, prev: readonly MeetingItem[]): 
   return [...recordings, ...calendar].map((fields) => reuse(fields, prevByKey));
 }
 
+/**
+ * The search rule both views share: the item's own text, or the Odoo contact
+ * its recording was logged to (`whoNames`, by conversation id).
+ */
+export function matchesSearch(
+  item: Pick<MeetingItem, "searchText" | "conversationId">,
+  query: string,
+  whoNames?: ReadonlyMap<string, string>
+): boolean {
+  const term = query.toLowerCase();
+  if (item.searchText.includes(term)) return true;
+  const who = item.conversationId === null ? undefined : whoNames?.get(item.conversationId);
+  return who?.toLowerCase().includes(term) ?? false;
+}
+
 /** The next event start or end after `now`, or the next local midnight if sooner. */
 export function nextBoundary(input: MergeInput, now: number): number {
   let next = addLocalDays(startOfLocalDay(now), 1);

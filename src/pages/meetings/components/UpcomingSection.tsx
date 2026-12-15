@@ -1,6 +1,6 @@
 import { memo, useMemo } from "react";
 import { Button } from "@/components";
-import type { DayGroup } from "@/lib/meetings/merge-meetings";
+import { matchesSearch, type DayGroup } from "@/lib/meetings/merge-meetings";
 import { CalendarRow } from "./CalendarRow";
 import { DayHeading } from "./DateGroup";
 
@@ -24,7 +24,8 @@ function UpcomingSectionInner({ groups, search, canShowMore, onShowMore, todayKe
     const term = search.toLowerCase();
     if (term === "") return groups;
     return groups
-      .map((g) => ({ dayKey: g.dayKey, items: g.items.filter((item) => item.searchText.includes(term)) }))
+      // Calendar-only items: no conversation, so no who name to match.
+      .map((g) => ({ dayKey: g.dayKey, items: g.items.filter((item) => matchesSearch(item, term)) }))
       .filter((g) => g.items.length > 0);
   }, [groups, search]);
 

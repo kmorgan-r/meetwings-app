@@ -1,6 +1,6 @@
 import { memo, useMemo } from "react";
 import type { NotionBadge } from "@/hooks/useNotionQueue";
-import type { DayGroup, MeetingItem } from "@/lib/meetings/merge-meetings";
+import { matchesSearch, type DayGroup, type MeetingItem } from "@/lib/meetings/merge-meetings";
 import { DateGroup } from "./DateGroup";
 
 export interface ConversationListProps {
@@ -78,14 +78,12 @@ function ConversationListInner({
     // Filters per ROW, then drops the days left empty: one match must not drag
     // the rest of its day onto the screen with it.
     const kept = (item: MeetingItem) =>
-      item.searchText.includes(term) ||
-      (item.conversationId !== null &&
-        // Who the meeting was with is searchable too - a title search alone
-        // cannot find a meeting by the person in it.
-        ((whoNames.get(item.conversationId)?.toLowerCase().includes(term) ?? false) ||
-          // The row mid-rename survives the filter with no match at all -
-          // see the `renamingId` doc comment above.
-          item.conversationId === renamingId));
+      // Who the meeting was with is searchable too - a title search alone
+      // cannot find a meeting by the person in it.
+      matchesSearch(item, term, whoNames) ||
+      // The row mid-rename survives the filter with no match at all -
+      // see the `renamingId` doc comment above.
+      (item.conversationId !== null && item.conversationId === renamingId);
     return groups
       .map((g) => ({ dayKey: g.dayKey, items: g.items.filter(kept) }))
       .filter((g) => g.items.length > 0);

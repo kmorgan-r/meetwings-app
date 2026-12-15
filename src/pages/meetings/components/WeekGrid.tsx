@@ -3,7 +3,7 @@ import moment from "moment";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { Button } from "@/components";
 import { useNow } from "@/hooks/useNow";
-import type { MeetingItem } from "@/lib/meetings/merge-meetings";
+import { matchesSearch, type MeetingItem } from "@/lib/meetings/merge-meetings";
 import type { ParticipantView } from "@/lib/meetings/participants";
 import { addLocalDays, localDayKey, startOfLocalDay } from "@/lib/meetings/ranges";
 import {
@@ -85,6 +85,8 @@ export interface WeekGridProps {
   items: MeetingItem[];
   weekStartMs: number;
   search: string;
+  /** Conversation id -> Odoo contact name; searchable, as in the List. */
+  whoNames: ReadonlyMap<string, string>;
   selectedKey: string | null;
   onSelect: (key: string) => void;
   onPrev: () => void;
@@ -97,7 +99,17 @@ interface Placed {
   segment: Segment;
 }
 
-function WeekGridInner({ items, weekStartMs, search, selectedKey, onSelect, onPrev, onToday, onNext }: WeekGridProps) {
+function WeekGridInner({
+  items,
+  weekStartMs,
+  search,
+  whoNames,
+  selectedKey,
+  onSelect,
+  onPrev,
+  onToday,
+  onNext,
+}: WeekGridProps) {
   const { days, allDay, timed, lanes } = useMemo(() => {
     const shown = items.filter((item) => item.inGrid);
     const days = visibleDays(weekStartMs, shown);
@@ -117,7 +129,6 @@ function WeekGridInner({ items, weekStartMs, search, selectedKey, onSelect, onPr
     if (scrollRef.current) scrollRef.current.scrollTop = Math.max(0, scrollMinute * MIN_PX - 8);
   }, [weekStartMs, scrollMinute]);
 
-  const term = search.toLowerCase();
   const columns = { gridTemplateColumns: `3rem repeat(${days.length}, minmax(0, 1fr))` };
 
   const blockClass = (item: MeetingItem) =>
@@ -125,7 +136,7 @@ function WeekGridInner({ items, weekStartMs, search, selectedKey, onSelect, onPr
       "overflow-hidden rounded-md border text-left text-[11px] leading-tight",
       STATE_CLASS[stateOf(item)],
       item.key === selectedKey && "z-20 ring-2 ring-foreground",
-      term !== "" && !item.searchText.includes(term) && "opacity-30"
+      search !== "" && !matchesSearch(item, search, whoNames) && "opacity-30"
     );
 
   return (
