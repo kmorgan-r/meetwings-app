@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Button, Empty, Input } from "@/components";
+import { Button, Empty, Input, Tabs, TabsList, TabsTrigger } from "@/components";
 import { MessageCircleIcon, Search } from "lucide-react";
 // LEAF paths, never "@/hooks" and never "./components".
 //
@@ -17,6 +17,8 @@ import { useNotionQueue } from "@/hooks/useNotionQueue";
 import { PageLayout } from "@/layouts";
 import { isNoContactChosen, resolveBadge, resolveBadgeRow } from "@/lib/odoo/meeting-log";
 import { renameConversationManually } from "@/lib/database/chat-history.action";
+import { safeLocalStorage } from "@/lib/storage/helper";
+import { STORAGE_KEYS } from "@/config/constants";
 import { announceConversationTitle } from "@/lib/conversation-title-announce";
 import {
   mergeMeetings,
@@ -29,6 +31,7 @@ import { listRange, localDayKey, MAX_EXTRA_WEEKS, startOfLocalDay } from "@/lib/
 import type { ConversationBadgeRow } from "@/types";
 import { AssignDialog } from "./components/AssignDialog";
 import { CalendarErrorLine } from "./components/CalendarErrorLine";
+import { CalendarView } from "./components/CalendarView";
 import { ConversationList } from "./components/ConversationList";
 import { ProviderConfigReader } from "./components/ProviderConfigReader";
 import { NotionSection } from "./components/NotionSection";
@@ -75,6 +78,15 @@ export default function Meetings() {
    * and re-renders the list. The minute-level pills keep their own clocks.
    */
   const [now, setNow] = useState(() => Date.now());
+  // List | Calendar, remembered across visits; anything unknown reads as List.
+  const [view, setView] = useState<"list" | "calendar">(() =>
+    safeLocalStorage.getItem(STORAGE_KEYS.MEETINGS_VIEW) === "calendar" ? "calendar" : "list"
+  );
+  const handleViewChange = useCallback((value: string) => {
+    const next = value === "calendar" ? "calendar" : "list";
+    setView(next);
+    safeLocalStorage.setItem(STORAGE_KEYS.MEETINGS_VIEW, next);
+  }, []);
   // "Show more upcoming" clicks, each adding a week to the List range.
   const [extraWeeks, setExtraWeeks] = useState(0);
   const dayStart = startOfLocalDay(now);
@@ -421,6 +433,12 @@ export default function Meetings() {
         </>
       ) : (
         <div className="flex flex-col gap-6 pb-8">
+          <Tabs value={view} onValueChange={handleViewChange}>
+            <TabsList>
+              <TabsTrigger value="list">List</TabsTrigger>
+              <TabsTrigger value="calendar">Calendar</TabsTrigger>
+            </TabsList>
+          </Tabs>
           <div className="relative mb-4 w-1/3">
             <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
@@ -431,44 +449,63 @@ export default function Meetings() {
               onChange={(e) => conversations.setSearch(e.target.value)}
             />
           </div>
-          <CalendarErrorLine google={cal.google} outlook={cal.outlook} />
-          {showUpcoming && (
-            <UpcomingSection
-              groups={upcoming}
+          {view === "calendar" ? (
+            <CalendarView
+              conversations={conversations.conversations}
+              snapshots={snapshots}
+              digests={digests}
+              now={now}
               search={search}
-              canShowMore={extraWeeks < MAX_EXTRA_WEEKS}
-              onShowMore={handleShowMore}
-              todayKey={todayKey}
+              badges={badges}
+              whoNames={whoNames}
+              notionBadges={notion.byConversation}
+              onSendToOdoo={
+                queue.configState === "complete" ? queue.handleSendConversation : null
+              }
+              onSendToNotion={notion.configured === true ? notion.onSendConversation : null}
             />
-          )}
-          {/*
-            The search filters THESE lists and nothing above them. The strip is
-            a worklist, not a view of the history: filtering it would hide the
-            one thing on the page that will not resolve itself.
+          ) : (
+            <>
+              <CalendarErrorLine google={cal.google} outlook={cal.outlook} />
+              {showUpcoming && (
+                <UpcomingSection
+                  groups={upcoming}
+                  search={search}
+                  canShowMore={extraWeeks < MAX_EXTRA_WEEKS}
+                  onShowMore={handleShowMore}
+                  todayKey={todayKey}
+                />
+              )}
+              {/*
+                The search filters THESE lists and nothing above them. The strip is
+                a worklist, not a view of the history: filtering it would hide the
+                one thing on the page that will not resolve itself.
 
-            The filter is a memo owned by ConversationList itself, and that
-            component is a React.memo boundary - see its own doc comment for
-            why: the queue's 30-second stale-claim tick lives on this page
-            (`queue.now`, consumed above by QueueStrip) and must not re-run
-            this list's filter just to redraw a clock.
-          */}
-          <ConversationList
-            groups={past}
-            todayKey={todayKey}
-            search={search}
-            badges={badges}
-            whoNames={whoNames}
-            onOpen={handleOpenConversation}
-            renamingId={renamingId}
-            onStartRename={handleStartRename}
-            onCommitRename={handleCommitRename}
-            onCancelRename={handleCancelRename}
-            onSendToOdoo={
-              queue.configState === "complete" ? queue.handleSendConversation : null
-            }
-            notionBadges={notion.byConversation}
-            onSendToNotion={notion.configured === true ? notion.onSendConversation : null}
-          />
+                The filter is a memo owned by ConversationList itself, and that
+                component is a React.memo boundary - see its own doc comment for
+                why: the queue's 30-second stale-claim tick lives on this page
+                (`queue.now`, consumed above by QueueStrip) and must not re-run
+                this list's filter just to redraw a clock.
+              */}
+              <ConversationList
+                groups={past}
+                todayKey={todayKey}
+                search={search}
+                badges={badges}
+                whoNames={whoNames}
+                onOpen={handleOpenConversation}
+                renamingId={renamingId}
+                onStartRename={handleStartRename}
+                onCommitRename={handleCommitRename}
+                onCancelRename={handleCancelRename}
+                onSendToOdoo={
+                  queue.configState === "complete" ? queue.handleSendConversation : null
+                }
+                notionBadges={notion.byConversation}
+                onSendToNotion={notion.configured === true ? notion.onSendConversation : null}
+              />
+            </>
+          )}
         </div>
       )}
 
