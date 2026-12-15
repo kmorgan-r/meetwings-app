@@ -25,13 +25,13 @@
 - Calendar reads return **no partial results**. Reaching the page cap returns the provider's `BAD_RESPONSE` code. Any later page that fails returns that page's error.
 - Graph `@odata.nextLink` is followed only when it starts with `https://graph.microsoft.com/`; otherwise the read returns `GRAPH_BAD_RESPONSE`.
 - Every Graph page request sends `Prefer: outlook.timezone="UTC"` and `Prefer: IdType="ImmutableId"`.
-- No calendar call runs while the Meetings page is unmounted, apart from the existing capture-time read.
+- No calendar call runs while the Meetings page is unmounted, apart from the capture-time reads (Google and Outlook, Task 6) and the Google-reconnect re-read of an in-flight or armed capture.
 - The merge never reads `Date.now()`; `now` is a parameter.
 - Ranges: List = start of today − 14 days → start of tomorrow + 7 days, + 7 days per "Show more upcoming", **at most 3 times**. Grid = Monday 00:00 → next Monday 00:00, local time.
 - Hidden calendar events: cancelled; declined by you; timed events with fewer than 2 participants; Google `eventType` `workingLocation` or `outOfOffice`; Outlook **all-day** events whose `showAs` is `oof` or `workingElsewhere`.
-- Time-dependent tests use fake timers and an injected `now`. Tests that depend on local time set `process.env.TZ` in `beforeAll` and restore it in `afterAll`, as `src/tests/odoo-pure-decisions.test.ts:21-23` does.
+- Time-dependent tests use fake timers and an injected `now`. Tests that depend on local time set `process.env.TZ` in `beforeAll` and restore it in `afterAll` (restore by `delete process.env.TZ` when it was unset; `src/tests/odoo-pure-decisions.test.ts:21-28` shows the save-and-restore inside one test). A file that also needs a second zone puts those cases in a nested `describe` with its own `beforeAll`/`afterAll`.
 - Gates for every task: `npx tsc --noEmit`, the task's vitest files, and `cargo test` (from `src-tauri`) for Rust tasks. At the end: full `npx vitest run`, `cargo test`, and `npm run lint` with no new errors.
-- Commits end with the two trailer lines the session requires. Put no model names in commits or code.
+- Every commit carries the two trailer lines the session requires, as a second `-m` (the trailers are the only allowed model reference). Put no model names in commit subjects, bodies or code. Stage by explicit paths (the task's Files list plus anything its steps touch), never `git commit -am` or `git add -A src`.
 
 ## Review Focus
 
@@ -87,7 +87,7 @@ These five inputs are implied by the spec but not pinned by its test list. Each 
 Spec: §3 "Reading a date range" (Rust), Shared rules "Which calendar events show".
 
 **Files:**
-- Modify: `src-tauri/src/graph/mod.rs` (struct fields only), `src-tauri/src/graph/calendar.rs` (add `collect_pages` only), `src-tauri/src/google/calendar.rs`, `src-tauri/src/google/mod.rs`
+- Modify: `src-tauri/src/graph/mod.rs` (struct fields only), `src-tauri/src/graph/calendar.rs` (`collect_pages`, `MAX_CALENDAR_PAGES`, and the two new `CalendarEvent` fields in existing literals), `src-tauri/src/google/calendar.rs`, `src-tauri/src/google/mod.rs`
 - Test: `#[cfg(test)] mod tests` in `src-tauri/src/graph/calendar.rs` and `src-tauri/src/google/calendar.rs`
 
 **Interfaces:**
@@ -186,8 +186,8 @@ Spec: §1 "Graph event ids" (decision below), §3 Rust bullets on `nextLink`, Sh
 Spec: Shared rules "Participants" (response, tentative), §1 "usable pick" and `source`, §3 TS.
 
 **Files:**
-- Modify: `src/types/calendar.ts`, `src/lib/calendar/calendar-snapshot.ts`, `src/lib/calendar/current-meeting.ts`, `src/lib/calendar/fetch-google-meetings.ts`
-- Test: `src/tests/calendar-snapshot.test.ts`, `src/tests/current-meeting.test.ts`, `src/tests/fetch-google-meetings.test.ts`
+- Modify: `src/types/calendar.ts`, `src/lib/calendar/calendar-snapshot.ts`, `src/lib/calendar/current-meeting.ts`, `src/lib/calendar/fetch-google-meetings.ts`, `src/hooks/useGoogleMeetingCapture.ts` (the `buildSnapshot` call site, line 193)
+- Test: `src/tests/calendar-snapshot.test.ts`, `src/tests/current-meeting.test.ts`, `src/tests/fetch-google-meetings.test.ts`, `src/tests/calendar-snapshot.action.test.ts` (run only)
 
 **Interfaces:**
 - Produces:
@@ -211,7 +211,6 @@ Spec: Shared rules "Participants" (response, tentative), §1 "usable pick" and `
     - `buildSnapshot → parseSnapshot round-trips source and response`: an Outlook event with a `tentativelyAccepted` guest → the parsed participant has `response: "tentativelyAccepted"` and `source: "outlook"`.
     - `buildSnapshot drops declined Outlook guests`.
     - `isTentative is true for tentative and tentativelyAccepted only` (also false for `accepted`, `declined`, `null`, `undefined`).
-    - `groupAttendees output is unchanged` (existing cases stay green).
   - `current-meeting.test.ts`:
     - `usablePick returns the one candidate`.
     - `usablePick picks the latest-started candidate containing at`: candidates start 10:00–11:00 and 10:30–11:30, at 10:40 → the 10:30 event.
@@ -220,7 +219,6 @@ Spec: Shared rules "Participants" (response, tentative), §1 "usable pick" and `
   - `fetch-google-meetings.test.ts`:
     - `fetchGoogleMeetingsBetween passes both bounds as ISO`: the invoke args are `startIso = new Date(s).toISOString()` and `endIso = new Date(e).toISOString()`.
     - `fetchGoogleMeetingsBetween never rejects`: invoke rejects → `{ kind: "error" }`.
-    - The existing `fetchCurrentGoogleMeetings` cases still pass.
 
 - [ ] **Step 2: Run the tests; they fail.**
   Run: `npx vitest run src/tests/calendar-snapshot.test.ts src/tests/current-meeting.test.ts src/tests/fetch-google-meetings.test.ts`
@@ -233,7 +231,7 @@ Spec: Shared rules "Participants" (response, tentative), §1 "usable pick" and `
   Expected: PASS.
 
 - [ ] **Step 5: Commit.**
-  `git commit -am "feat(calendar): snapshot source and responses, usablePick, range Google read"`
+  commit the Files above by path: `git commit -m "feat(calendar): snapshot source and responses, usablePick, range Google read"` plus the trailers
 
 ---
 
@@ -305,7 +303,7 @@ Spec: §2 "When a row changes" and "Both announce payloads carry `titleSource`";
   - `UseHistoryType` gains `reloadConversations: () => Promise<ConversationListItem[] | null>`. It re-reads `listConversations()`, sets the list and returns it. On failure it **keeps the previous list** and returns `null`. The existing mount load keeps today's behaviour: a failed first load shows `[]`.
   - `reloadConversations` is `useCallback(…, [])`, so its identity is stable across renders.
   - Latest wins. A monotonic `loadSeq` ref is shared by the mount load, `refreshConversations` and `reloadConversations`. Each load takes `token = ++loadSeq.current` and sets state only if `token === loadSeq.current` when it settles. A superseded `reloadConversations` call resolves `null` and sets nothing. A slow mount load can never overwrite a newer reload.
-  - The mount effect stays the only load on mount. `useMeetingSources` (Task 11) does not trigger a second load at mount; see Task 11.
+  - The mount effect keeps loading on mount. `useMeetingSources` (Task 11) also calls `reloadConversations` at mount (spec §4); `loadSeq` makes the two mount loads safe, because the later one wins.
   - The window `conversation-title-updated` handler, and a new `storage` handler for `CONVERSATION_RENAMED_KEY`, both patch `title` and also `titleSource` when the payload has it.
   - The `storage` handler parses `event.newValue` defensively: malformed JSON or a missing `id`/`title` is ignored. It is removed on unmount.
 
@@ -341,10 +339,10 @@ Spec: §1 in full. Read `src/hooks/useGoogleMeetingCapture.ts` lines 60–215 be
 **Files:**
 - Create: `src/lib/calendar/capture-decision.ts`
 - Modify: `src/hooks/useGoogleMeetingCapture.ts`
-- Test: `src/tests/capture-decision.test.ts` (new), `src/tests/google-meeting-capture.test.tsx`
+- Test: `src/tests/capture-decision.test.ts` (new), `src/tests/google-meeting-capture.test.tsx`, `src/tests/completion-calendar-wiring.test.tsx` (run only)
 
 **Interfaces:**
-- Consumes: `usablePick`, `buildSnapshot(.., source)`, `fetchMeetingsBetween`, `QUERY_WINDOW_MS` (Task 3); `applyCalendarTitle` (Task 4).
+- Consumes: `usablePick`, `buildSnapshot(.., source)` (Task 3); `fetchMeetingsBetween`, `QUERY_WINDOW_MS` (existing, `src/lib/calendar/fetch-current-meetings.ts`); `applyCalendarTitle` (Task 4).
 - Produces:
   - `type SnapshotDecision = { kind: "save"; snapshot: CalendarSnapshot } | { kind: "delete" } | null` (`null` = write nothing).
   - `googleSnapshot(google: FetchGoogleMeetingsResult, at: number): CalendarSnapshot | null`. It returns `buildSnapshot(pick, google.ownAddress, "google")` when Google is `ok` with a usable pick, else `null`.
@@ -393,7 +391,6 @@ Hook changes (keep the diff small; the hook keeps its name):
     - New: `a Google connect with an in-flight capture and an older arm re-reads only the in-flight capture` (assert one reconnect read, with the in-flight `at`).
     - New: `the reconnect keeps the Outlook snapshot when Google re-reads with no pick and Outlook errors` (no write).
     - New: `a Google reconnect replaces an Outlook snapshot and the title follows` (save google, then `applyCalendarTitle` with the Google subject).
-    - New: `tickEnabled on keeps today's tick behaviour` (existing tick tests pass unchanged).
     - New: `Google none and a hung Outlook write nothing until the timeout, then delete` (fake timers; advance to `OUTLOOK_CHECK_TIMEOUT_MS - 1` → no write; to the timeout → delete).
     - New: `a newer capture during the Outlook wait drops the older snapshot decision` (the first capture's Outlook resolves after a second capture started → only the second capture writes).
     - New: `a second reconnect during a reconnect re-read keeps the in-flight entry` (two connection events while the first re-read is pending → each re-reads the in-flight `at`; the first's `finally` does not clear the second's entry).
@@ -442,7 +439,7 @@ Spec: §4 "New batched DB reads".
 
 - [ ] **Step 3: Implement the Interfaces above.**
 
-- [ ] **Step 4: Run the tests; they pass.** Same command. Expected: PASS.
+- [ ] **Step 4: Run the tests and the type check; they pass.** Same command, then `npx tsc --noEmit`. Expected: PASS.
 
 - [ ] **Step 5: Commit.**
   `git add -A src && git commit -m "feat(meetings): batched snapshot and summary digest reads"`
@@ -577,7 +574,7 @@ Spec: §4 "A pure merge function", "List sort keys", "Keep the memo boundaries c
     - `inGrid: boolean` — false only for an unlinked recording with no digest;
     - `searchText: string` — lowercase title + participant labels + participant addresses;
     - `sig: string` — `JSON.stringify` of every field above except `sig`.
-  - `isShownEvent(event: CalendarEvent, provider: SnapshotSource): boolean` implements the Global Constraints' hidden-event list. An all-day event is shown regardless of participant count.
+  - `isShownEvent(event: CalendarEvent, provider: SnapshotSource): boolean` implements the Global Constraints' hidden-event list. An all-day event is shown regardless of participant count. Reuse, do not copy: a timed event is shown when `isMeetingEvent(event)` (`current-meeting.ts:37`: cancelled, declined, fewer than 2 participants) holds and the Google `eventType` rule passes; an all-day event checks `isCancelled`, `isDeclined(event)` (`current-meeting.ts:26`) and the provider rules.
   - `interface MergeInput { conversations: ConversationListItem[]; snapshots: Map<string, CalendarSnapshot>; digests: Map<string, SummaryDigest>; google: RangeEvents | null; outlook: RangeEvents | null; now: number }`.
   - `mergeMeetings(input: MergeInput, prev: readonly MeetingItem[]): MeetingItem[]`. When the same key in `prev` has the same `sig`, it returns that **prev object**.
   - `nextBoundary(input: MergeInput, now: number): number`: the smallest event `startMs` or `endMs` that is greater than `now`, or the next local midnight, whichever is earlier. All-day bounds go through `allDayLocalSpan` first.
@@ -628,7 +625,7 @@ Merge algorithm, in this order (spec §4 rules 1–5):
     - `an unlinked conversation with no summary has inGrid false and stays in the list`.
     - `transcript participants are marked from transcript`.
     - `no calendar connected gives recordings only`.
-    - `a calendar error's last events are used` (the caller passes `rangeEvents(error)`; this asserts `mergeMeetings` itself is provider-agnostic).
+    - `a calendar error's last events are used`: build `{ kind: "error", code: "GOOGLE_NETWORK", last: { events: [e], ownAddress } }`, pass `rangeEvents(thatRange)` (Task 8) as the Google input, and assert `e` becomes an item; `rangeEvents` of an error with no `last` gives no items.
     - `a null or blank subject renders as (No title) and is searchable by participant` (Review Focus 5).
     - `aiSuggestedTitle only for calendar-named rows whose summary title differs`.
     - `structural reuse keeps item identity when nothing changed`: a second call with **new but equal** maps and conversation objects → `toBe` the same item objects.
@@ -681,7 +678,7 @@ Spec: §6 "Layout"; mockup "Week grid" tab.
 
 - [ ] **Step 2: Run the tests; they fail.** Run: `npx vitest run src/tests/week-layout.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement the Interfaces above.**
-- [ ] **Step 4: Run the tests; they pass.** Same command. Expected: PASS.
+- [ ] **Step 4: Run the tests and the type check; they pass.** Same command, then `npx tsc --noEmit`. Expected: PASS.
 - [ ] **Step 5: Commit.** `git add -A src && git commit -m "feat(meetings): week grid layout functions"`
 
 ---
@@ -706,9 +703,8 @@ Spec: §4 "Who owns the clock", "One coordinated refresh"; Edge cases "The page 
     - It clears the timer and unlistens on unmount.
   - `useMeetingSources(reloadConversations: () => Promise<ConversationListItem[] | null>): { snapshots: Map<string, CalendarSnapshot>; digests: Map<string, SummaryDigest> }`:
     - It reads `reloadConversations` through a ref, so its listener registers once.
-    - **On mount** it takes `token = ++seq.current` and reads only the two maps. `useHistory`'s own mount load supplies the conversations, so the page never runs two conversation loads at mount. A focus refresh that starts during the mount read supersedes it, because the slower mount commit carries the older token.
-    - Recorded deviation from spec §4 ("on mount … re-reads conversations and both batched reads, with one sequence token"). At mount, the conversations and the maps load independently. The cost is at most one render in which a past calendar item shows as "Not recorded" before its recording's snapshot arrives. A second conversation load at mount would cost more.
-    - **On dashboard focus** it takes `token = ++seq.current`, awaits `reloadConversations()` **first** inside try/catch, then the two maps. A `null` or thrown reload commits nothing, so the maps never run ahead of the list. No single `Promise.all` that could reject.
+    - A focus refresh that starts during the mount refresh supersedes it, because the slower mount commit carries the older token.
+    - **On mount and on dashboard focus** (spec §4) it runs the same refresh: it takes `token = ++seq.current`, awaits `reloadConversations()` **first** inside try/catch, then the two maps. A `null` or thrown reload commits nothing, so the maps never run ahead of the list. No single `Promise.all` that could reject.
     - It commits both maps in one `setState` only if `token === seq.current` and the hook is still mounted.
     - A map read that resolved `null` (Task 7) keeps that map's previous value; the other map still updates. Initial state is two empty maps, so only a failed **first** read shows an empty map.
 
@@ -722,9 +718,9 @@ Spec: §4 "Who owns the clock", "One coordinated refresh"; Edge cases "The page 
   - `useBoundaryClock fires a past boundary once after 0 ms and does not loop` (rerender with the same past number → no second call).
   - `useBoundaryClock never reports a now before the boundary`: mock `Date.now()` to return `boundary - 1` when the timer callback runs → `onFire` receives `boundary`.
   - `useBoundaryClock clears its timer on unmount` (advance past the boundary after unmount → no call).
-  - `useMeetingSources reads only the maps on mount` (`reloadConversations` not called).
+  - `useMeetingSources reloads conversations then maps on mount`: the map reads start only after `reloadConversations` resolves; a mount reload that resolves `null` commits no maps.
   - `a focus during the mount read wins`: the mount map reads are deferred; focus fires and its reads resolve; then the mount reads resolve → the focus maps stay.
-  - `useMeetingSources commits maps only after the conversation reload settles` (focus).
+  - `useMeetingSources commits maps only after the conversation reload settles` (focus and mount).
   - `a stale refresh is discarded` (focus twice; the first resolves last).
   - `a failed conversation reload does not commit new maps`: reload resolves `null`, and separately rejects → the previous maps stay.
   - `a failed map read keeps that map's previous value and the other still updates`.
@@ -733,7 +729,7 @@ Spec: §4 "Who owns the clock", "One coordinated refresh"; Edge cases "The page 
 
 - [ ] **Step 2: Run the tests; they fail.** Run: `npx vitest run src/tests/meetings-clocks.test.tsx src/tests/useMeetingSources.test.tsx`. Expected: FAIL.
 - [ ] **Step 3: Implement the Interfaces above.**
-- [ ] **Step 4: Run the tests; they pass.** Same command. Expected: PASS.
+- [ ] **Step 4: Run the tests and the type check; they pass.** Same command, then `npx tsc --noEmit`. Expected: PASS.
 - [ ] **Step 5: Commit.** `git add -A src && git commit -m "feat(meetings): boundary clock, minute clock and coordinated source refresh"`
 
 ---
@@ -744,7 +740,7 @@ Spec: §5; "What the user sees" → List (recorded and calendar-only rows); Shar
 
 **Files:**
 - Create: `src/pages/meetings/components/RecordingActions.tsx`, `src/pages/meetings/components/CalendarRow.tsx`
-- Modify: `src/pages/meetings/components/ConversationRow.tsx`; `src/pages/meetings/components/DateGroup.tsx` (its `<ConversationRow>` at lines 57-76 is the only type-checked caller, because `tsconfig.json:28` excludes `src/tests/**`; pass placeholders `participantsText=""`, `participantsFromTranscript={false}`, `summaryLine=""`, `sourceLabel=""`, `aiSuggestedTitle={null}` until Task 13 rewires it); `src/tests/conversation-row.summary-expand.test.tsx` (its `baseProps()` at line 17 gains the 5 new props), `src/tests/meetings-page.notion.test.tsx` (the `ConversationRow` spy wrapper at line 99 forwards the new props)
+- Modify: `src/pages/meetings/components/ConversationRow.tsx`; `src/pages/meetings/components/DateGroup.tsx` (its `<ConversationRow>` at lines 57-76 is the only type-checked caller, because `tsconfig.json:28` excludes `src/tests/**`; pass placeholders `participantsJson="[]"`, `participantsFromTranscript={false}`, `summaryLine=""`, `sourceLabel=""`, `aiSuggestedTitle={null}` until Task 13 rewires it); `src/tests/conversation-row.summary-expand.test.tsx` (its `baseProps()` at line 17 gains the 5 new props), `src/tests/meetings-page.notion.test.tsx` (the `ConversationRow` spy wrapper at line 99 forwards the new props)
 - Test: `src/tests/meetings-rows.test.tsx` (new), `src/tests/meetings-conversation-list.test.tsx` and `src/tests/conversation-row.summary-expand.test.tsx` (keep green)
 
 **Interfaces:**
@@ -759,20 +755,20 @@ Spec: §5; "What the user sees" → List (recorded and calendar-only rows); Shar
   - `ConversationRow` keeps its rename state, the messages/time badges and the summary toggle (line 356 on).
   - `ConversationRow` keeps its existing `@/lib/database` barrel import of `getMeetingSummaryByConversation` and `getEntitiesForSummary` (line 8), because `conversation-row.summary-expand.test.tsx:9` mocks that path.
   - `ConversationRow` gains these primitive props:
-    - `participantsText: string`;
+    - `participantsJson: string` — `JSON.stringify(item.people)` (a `ParticipantView[]`), a primitive the memo compares by value; the row parses it with `useMemo`;
     - `participantsFromTranscript: boolean`;
     - `summaryLine: string`;
     - `sourceLabel: "" | "G" | "O" | "GO"`;
     - `aiSuggestedTitle: string | null`.
   - It renders:
-    - the participants line (suffix " · from transcript" when flagged; nothing when empty). Tentative people show only the `?` suffix from `participantLine`, not italics, because the row takes one primitive string. Recorded deviation from the spec's italics; the grid panel (Task 14) shows both italics and `?`;
+    - the participants line, rendered by a small leaf `ParticipantsLine({ json })` exported from `CalendarRow.tsx`: labels joined with ", ", tentative people in `<em>` with a `?` suffix (spec: "Tentative guests show in italics with \"?\""); suffix " · from transcript" when flagged; nothing when the list is empty;
     - the one-line summary with `truncate` (CSS ellipsis), hidden while the summary is expanded;
     - G/O source icons;
     - in the expanded summary, before `SummaryContent`, the muted line *Named from the calendar event. The AI suggested "{aiSuggestedTitle}".* when `aiSuggestedTitle` is non-null.
   - `SourceIcons({ label })` (exported from `CalendarRow.tsx`): small "G" / "O" glyph badges with `aria-label` "Google Calendar" / "Outlook".
   - `CalendarRow` (memo). Primitive props:
     - `itemKey: string; title: string; startMs: number; endMs: number; isAllDay: boolean`;
-    - `kind: "upcoming" | "notRecorded"; sourceLabel; participantsText: string`.
+    - `kind: "upcoming" | "notRecorded"; sourceLabel; participantsJson: string` (as above).
   - `CalendarRow` renders:
     - time (or "All day");
     - title, source icons, participants;
@@ -786,11 +782,12 @@ Spec: §5; "What the user sees" → List (recorded and calendar-only rows); Shar
 
 - [ ] **Step 1: Write the failing tests.**
   - `ConversationRow shows participants, one-line summary and source icons`.
+  - `a tentative participant renders in italics with ?` (an `<em>` holding "Ana?" or "Ana" then "?"; accepted people are not in `<em>`).
   - `the one-liner hides when the summary is expanded` (mock `@/lib/database` with the summary loaders, as `conversation-row.summary-expand.test.tsx:9` does).
   - `the Named from the calendar event line shows only when aiSuggestedTitle is set`.
   - `CalendarRow has no badges, send buttons or rename`.
   - `CalendarRow pill reads Now, In 1 h 40 min, Upcoming and Not recorded`: fake time at 10:20; event 12:00 today → "In 1 h 40 min"; advance 60 s → "In 1 h 39 min".
-  - `CalendarRow shows (No title) for an untitled event` (Review Focus 5: the row gets the merge's title; assert it renders).
+  - `CalendarRow shows (No title) for an untitled event` (Review Focus 5): build the item with `mergeMeetings` from an event with `subject: "  "`, flatten it as `DateGroup` will, render `CalendarRow`, and assert "(No title)" and the participants render.
   - `RecordingActions keeps the sysaudio_conv_ Notion rule`.
   - `RecordingActions shows the Odoo and Notion send errors`: `onSendToOdoo` and `onSendToNotion` resolve to an error string → each error line renders; a later `null` clears it.
 
@@ -822,13 +819,13 @@ Spec: "What the user sees" → List; Shared rules "Empty state", "Calendar read 
     - `summaryDigestModule`: `listSummaryDigests` → `new Map()`.
     - Each factory's functions are `vi.fn()`, so a suite can override them per test.
   - `ConversationList` props become:
-    - `items: MeetingItem[]` (past items only);
+    - `groups: DayGroup[]` — the page's `splitList(items, now, listR.endMs).past`, computed once in a `useMemo` (the page passes `.upcoming` to `UpcomingSection`);
     - `search, badges, whoNames, onOpen, renamingId, onStartRename, onCommitRename, onCancelRename, onSendToOdoo, notionBadges, onSendToNotion` — the same as today.
   - Its filter keeps a row when:
     - `item.searchText.includes(q)`;
-    - or `whoNames[item.conversationId]` includes `q`;
+    - or `item.conversationId !== null && whoNames.get(item.conversationId)?.toLowerCase().includes(q)` (`whoNames` is a `ReadonlyMap`, `ConversationList.tsx:13`);
     - or the row is being renamed.
-  - It groups with `splitList(...).past`. `DateGroup` renders `ConversationRow` for recordings and `CalendarRow` for `notRecorded`, flattening item fields to primitives.
+  - It filters each group's items and drops groups left empty. `DateGroup` renders `ConversationRow` for recordings and `CalendarRow` for `notRecorded`, flattening item fields to primitives.
   - `UpcomingSection` (memo) props:
     - `groups: DayGroup[]`;
     - `search: string`;
@@ -844,7 +841,7 @@ Spec: "What the user sees" → List; Shared rules "Empty state", "Calendar read 
   - Page data flow (`index.tsx`):
     - `extraWeeks` state, capped at `MAX_EXTRA_WEEKS`;
     - `const [now, setNow] = useState(() => Date.now())`;
-    - `listR = useMemo(() => listRange(now, extraWeeks), [startOfLocalDay(now), extraWeeks])`;
+    - `const dayStart = startOfLocalDay(now)`; `listR = useMemo(() => listRange(dayStart, extraWeeks), [dayStart, extraWeeks])` (`listRange` only needs the day start, so `react-hooks/exhaustive-deps` stays quiet);
     - `const cal = useCalendarRange(listR.startMs, listR.endMs, { keepPrevious: true })`;
     - `const { snapshots, digests } = useMeetingSources(reloadConversations)`;
     - `mergeInput = useMemo(() => ({ conversations, snapshots, digests, google: rangeEvents(cal.google), outlook: rangeEvents(cal.outlook), now }), [conversations, snapshots, digests, cal, now])`;
@@ -868,6 +865,7 @@ Spec: "What the user sees" → List; Shared rules "Empty state", "Calendar read 
     - `the Named from the calendar event line and its omit conditions` (no summary title; equal to the name).
     - `calendar-only rows have no badges, send buttons or rename`.
     - `a declined, cancelled or solo event is not shown`.
+    - `search still matches a queue who name` (`whoNames` entry for a recording whose title and participants do not contain the query).
     - `search matches participant names and addresses and calendar-only items`, in both the past list and Upcoming: a query matching no upcoming item hides Upcoming's rows and empty day headings.
     - `G5: rename on a calendar-titled row, Odoo send, Notion send, badges and expand summary still work`.
     - `a manual rename of a calendar-named row hides the Named line at once` (window event with `titleSource: "manual"`).
@@ -904,7 +902,7 @@ Spec: "What the user sees" → Calendar (week grid); §6; §7; mockup "Week grid
     - a second `mergeMeetings` over that range's events, with its own prev ref;
     - the selection state, reset to `null` when `weekStart` changes;
     - a `CalendarErrorLine` for the grid range, above the grid.
-  - `CalendarView` props, exactly: `conversations`, `snapshots`, `digests`, `now`, `search`, `badges`, `whoNames`, `notionBadges`, `onSendToOdoo`, `onSendToNotion`. It is not a memo row, so the maps may pass here. `WeekGridPanel` flattens them for the selected item (`badges.get(id)`, `whoNames[id]`, `notionBadges.get(id)`), as `DateGroup.tsx:53-55` does per row.
+  - `CalendarView` props, exactly: `conversations`, `snapshots`, `digests`, `now`, `search`, `badges`, `whoNames`, `notionBadges`, `onSendToOdoo`, `onSendToNotion`. It is not a memo row, so the maps may pass here. `WeekGridPanel` flattens them for the selected item (`badges.get(id)`, `whoNames.get(id)`, `notionBadges.get(id)`), as `DateGroup.tsx:53-55` does per row.
   - `WeekGrid` (memo) props:
     - `items: MeetingItem[]; weekStartMs: number; search: string`;
     - `selectedKey: string | null; onSelect: (key: string) => void`;
@@ -934,7 +932,7 @@ Spec: "What the user sees" → Calendar (week grid); §6; §7; mockup "Week grid
     - **Selected:** "← This week's summaries" back button; then the participants grouped as Team / company domain / Guests from `groups` (tentative in italics with "?"); then `RecordingActions` for recordings; then the full summary. The full summary loads on select with `getMeetingSummaryByConversation`, and entities load only for the selected meeting. It is rendered with `SummaryContent`, after the "Named from the calendar event" line when applicable.
 - [ ] **Step 1: Write the failing tests** (`meetings-page.grid.test.tsx`; shared helper; mock `@/lib/database/meeting-context.action` for the panel's summary loaders; `TZ=Europe/Amsterdam`; fixed week):
   - `the toggle persists to localStorage and restores Calendar on remount`.
-  - `the grid shows blocks for linked, unlinked-with-summary, not-recorded and upcoming items with their state class`.
+  - `the grid shows blocks for linked, unlinked-with-summary, not-recorded and upcoming items with their state class`, and an event with a blank subject shows a "(No title)" block (Review Focus 5).
   - `an unlinked conversation with no summary is not in the grid but is in the List`.
   - `the hover card shows summary and up to 3 action items for recordings only`.
   - `the panel lists this week's summaries newest first and selecting one shows details and back`.
