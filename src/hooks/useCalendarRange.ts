@@ -69,7 +69,14 @@ const outlook: ProviderStore<GraphErrorCode> = {
 const snapshots = new Map<string, RangeSnapshot>();
 const subscribers = new Set<() => void>();
 const mounted = new Set<RangeRef>();
-let subscription: { cancelled: boolean; stops: Array<() => void> } | null = null;
+type Subscription = { cancelled: boolean; stops: Array<() => void> };
+/** Mount-gated: live only while some hook is mounted. */
+let focusSub: Subscription | null = null;
+/**
+ * Lifetime: subscribed on the first mount and kept until a reset, because
+ * connections change on /integrations while every hook here is unmounted.
+ */
+let connectionSub: Subscription | null = null;
 
 const rangeKey = (startMs: number, endMs: number) => `${startMs}-${endMs}`;
 
@@ -147,63 +154,71 @@ function reconnect<C extends string>(store: ProviderStore<C>) {
   for (const range of mounted) refresh(store, range.current.startMs, range.current.endMs);
 }
 
-function subscribeEvents() {
-  // Its own flag, never a module one: under StrictMode a second subscription
-  // starts before this one's listen() resolves, and only this one may die.
-  const sub = { cancelled: false, stops: [] as Array<() => void> };
-  const keep = (pending: Promise<() => void>) => {
+/**
+ * Its own cancel flag, never a module one: under StrictMode a second
+ * subscription starts before this one's listen() resolves, and only this one
+ * may die.
+ */
+function startSubscription(
+  register: (sub: Subscription) => Array<Promise<() => void>>
+): Subscription {
+  const sub: Subscription = { cancelled: false, stops: [] };
+  for (const pending of register(sub)) {
     void pending.then((stop) => {
       if (sub.cancelled) stop();
       else sub.stops.push(stop);
     });
-  };
-  keep(
-    getCurrentWebviewWindow().onFocusChanged(({ payload }) => {
-      // It fires on blur too.
-      if (!payload || sub.cancelled) return;
-      for (const range of mounted) {
-        refresh(google, range.current.startMs, range.current.endMs);
-        refresh(outlook, range.current.startMs, range.current.endMs);
-      }
-    })
-  );
-  keep(
-    listen(GOOGLE_CONNECTION_CHANGED_EVENT, () => {
-      if (!sub.cancelled) reconnect(google);
-    })
-  );
-  keep(
-    listen("graph-connection-changed", () => {
-      if (!sub.cancelled) reconnect(outlook);
-    })
-  );
-  subscription = sub;
+  }
+  return sub;
 }
 
-function unsubscribeEvents() {
-  if (!subscription) return;
-  subscription.cancelled = true;
-  for (const stop of subscription.stops) stop();
-  subscription = null;
+function stopSubscription(sub: Subscription | null) {
+  if (!sub) return;
+  sub.cancelled = true;
+  for (const stop of sub.stops) stop();
 }
 
 function addMounted(range: RangeRef) {
   mounted.add(range);
-  if (!subscription) subscribeEvents();
+  focusSub ??= startSubscription((sub) => [
+    getCurrentWebviewWindow().onFocusChanged(({ payload }) => {
+      // It fires on blur too.
+      if (!payload || sub.cancelled) return;
+      for (const ref of mounted) {
+        refresh(google, ref.current.startMs, ref.current.endMs);
+        refresh(outlook, ref.current.startMs, ref.current.endMs);
+      }
+    }),
+  ]);
+  // While nothing is mounted, a change still clears the cache; reconnect
+  // re-reads mounted ranges only, so it makes no calendar call.
+  connectionSub ??= startSubscription((sub) => [
+    listen(GOOGLE_CONNECTION_CHANGED_EVENT, () => {
+      if (!sub.cancelled) reconnect(google);
+    }),
+    listen("graph-connection-changed", () => {
+      if (!sub.cancelled) reconnect(outlook);
+    }),
+  ]);
 }
 
 function removeMounted(range: RangeRef) {
   mounted.delete(range);
-  if (mounted.size === 0) unsubscribeEvents();
+  if (mounted.size > 0) return;
+  stopSubscription(focusSub);
+  focusSub = null;
 }
 
-/** For tests. */
+/** For tests. The only place the connection listeners are unsubscribed. */
 export function resetCalendarRangeCache(): void {
   clearStore(google);
   clearStore(outlook);
   snapshots.clear();
   mounted.clear();
-  unsubscribeEvents();
+  stopSubscription(focusSub);
+  stopSubscription(connectionSub);
+  focusSub = null;
+  connectionSub = null;
 }
 
 type Held<C extends string> = { entry: ProviderRange<C>; gen: number; value: ProviderRange<C> };

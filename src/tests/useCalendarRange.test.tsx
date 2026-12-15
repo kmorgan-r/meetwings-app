@@ -282,30 +282,73 @@ describe("useCalendarRange", () => {
     expect(hB.result.current.google).toEqual(ok("b2"));
   });
 
-  it("unmount unlistens all three listeners", async () => {
+  it("unmount unlistens the focus listener; the connection listeners live until reset", async () => {
     const h = setup(A);
     await settle();
     expect([live("focus"), live(GOOGLE_CONNECTION_CHANGED_EVENT), live(GRAPH_EVENT)]).toEqual([1, 1, 1]);
     h.unmount();
+    expect([live("focus"), live(GOOGLE_CONNECTION_CHANGED_EVENT), live(GRAPH_EVENT)]).toEqual([0, 1, 1]);
+    resetCalendarRangeCache();
     expect([live("focus"), live(GOOGLE_CONNECTION_CHANGED_EVENT), live(GRAPH_EVENT)]).toEqual([0, 0, 0]);
   });
 
-  it("a listen that resolves after unmount is unlistened at once", async () => {
+  it("a focus listen that resolves after unmount is unlistened at once", async () => {
     const gate = deferred();
     tauri.state.gate = gate.promise;
     const h = setup(A);
     h.unmount();
     await settle(() => gate.resolve());
-    expect([live("focus"), live(GOOGLE_CONNECTION_CHANGED_EVENT), live(GRAPH_EVENT)]).toEqual([0, 0, 0]);
+    expect(live("focus")).toBe(0);
   });
+
+  it("a reset unlistens connection listeners whose listen resolves later", async () => {
+    const gate = deferred();
+    tauri.state.gate = gate.promise;
+    setup(A).unmount();
+    resetCalendarRangeCache();
+    setup(A); // re-subscribes before the reset listeners' listen() resolves
+    expect(fetchGoogleMeetingsBetween).toHaveBeenCalledTimes(2);
+
+    // Both generations of handlers are registered; only the live one may act.
+    await fire(GOOGLE_CONNECTION_CHANGED_EVENT);
+    expect(fetchGoogleMeetingsBetween).toHaveBeenCalledTimes(3);
+
+    await settle(() => gate.resolve());
+    expect([live("focus"), live(GOOGLE_CONNECTION_CHANGED_EVENT), live(GRAPH_EVENT)]).toEqual([1, 1, 1]);
+  });
+
+  it.each([
+    { name: "google", other: "outlook", event: GOOGLE_CONNECTION_CHANGED_EVENT },
+    { name: "outlook", other: "google", event: GRAPH_EVENT },
+  ] as const)(
+    "a connection change while unmounted drops that provider's cache ($name)",
+    async ({ name, other, event }) => {
+      setup({ ...A, keepPrevious: true }).unmount();
+      await settle(() => {
+        reads.google[0](ok("a"));
+        reads.outlook[0](ok("a"));
+      });
+      await fire(event);
+      // No hook is mounted, so the event makes no calendar call.
+      expect(fetches[name]).toHaveBeenCalledTimes(1);
+
+      const plain = setup(A);
+      const kept = setup({ ...A, keepPrevious: true });
+      for (const h of [plain, kept]) {
+        expect(h.seen[0][name]).toEqual(LOADING);
+        expect(h.seen[0][other]).toEqual(ok("a"));
+      }
+    }
+  );
 
   it("mount, unmount, mount before listen resolves leaves exactly one live listener per event", async () => {
     const gate = deferred();
     tauri.state.gate = gate.promise;
     setup(A, StrictMode);
     expect(fetchGoogleMeetingsBetween).toHaveBeenCalledTimes(1);
+    // The connection listeners subscribe once, however often the hook mounts.
+    expect([live(GOOGLE_CONNECTION_CHANGED_EVENT), live(GRAPH_EVENT)]).toEqual([1, 1]);
 
-    // Both subscriptions' handlers are registered; only the live one may act.
     await fire(GOOGLE_CONNECTION_CHANGED_EVENT);
     expect(fetchGoogleMeetingsBetween).toHaveBeenCalledTimes(2);
 
