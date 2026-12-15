@@ -15,6 +15,7 @@ ON CONFLICT(conversation_id) DO UPDATE SET
   snapshot_json = excluded.snapshot_json,
   updated_at = excluded.updated_at`,
   byConversation: "SELECT snapshot_json FROM calendar_snapshots WHERE conversation_id = ?",
+  listAll: "SELECT conversation_id, snapshot_json FROM calendar_snapshots",
   deleteOne: "DELETE FROM calendar_snapshots WHERE conversation_id = ?",
   deleteAll: "DELETE FROM calendar_snapshots",
 } as const;
@@ -47,6 +48,25 @@ export async function getCalendarSnapshot(
     [conversationId]
   );
   return parseSnapshot(found[0]?.snapshot_json ?? null);
+}
+
+/** Every parseable snapshot by conversation id; null means the read failed. */
+export async function listCalendarSnapshots(): Promise<Map<string, CalendarSnapshot> | null> {
+  try {
+    const db = await getDatabase();
+    const rows = await db.select<{ conversation_id: string; snapshot_json: string }[]>(
+      CALENDAR_SNAPSHOT_SQL.listAll
+    );
+    const map = new Map<string, CalendarSnapshot>();
+    for (const row of rows) {
+      const snapshot = parseSnapshot(row.snapshot_json);
+      if (snapshot) map.set(row.conversation_id, snapshot);
+    }
+    return map;
+  } catch (error) {
+    console.error("Failed to list calendar snapshots:", error);
+    return null;
+  }
 }
 
 /**
