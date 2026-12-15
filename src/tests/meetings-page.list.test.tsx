@@ -662,6 +662,17 @@ describe("the List: Empty state", () => {
     expect(screen.queryByText("No conversations found")).toBeNull();
     expect(screen.getByPlaceholderText("Search conversations...")).toBeInTheDocument();
   });
+
+  it("a failed calendar read with no recordings shows the error line above the Empty state", async () => {
+    history.listConversations.mockResolvedValue([]);
+    calendarReturns({ google: { kind: "error", code: "GOOGLE_NETWORK", last: null }, outlook: { kind: "absent" } });
+    await renderPage();
+
+    expect(await screen.findByText("No conversations found")).toBeInTheDocument();
+    expect(
+      screen.getAllByText(`Could not read your Google calendar: ${GOOGLE_COPY.GOOGLE_NETWORK}`)
+    ).toHaveLength(1);
+  });
 });
 
 describe("the List: memo boundaries", () => {

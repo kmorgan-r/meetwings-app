@@ -409,12 +409,16 @@ export default function Meetings() {
       />
 
       {conversations.conversations.length === 0 && !hasCalendarItems ? (
-        <Empty
-          isLoading={conversations.isLoading}
-          icon={MessageCircleIcon}
-          title="No conversations found"
-          description="Start a new conversation to get started"
-        />
+        <>
+          {/* A failed read must still say why a connected calendar shows nothing. */}
+          <CalendarErrorLine google={cal.google} outlook={cal.outlook} />
+          <Empty
+            isLoading={conversations.isLoading}
+            icon={MessageCircleIcon}
+            title="No conversations found"
+            description="Start a new conversation to get started"
+          />
+        </>
       ) : (
         <div className="flex flex-col gap-6 pb-8">
           <div className="relative mb-4 w-1/3">
