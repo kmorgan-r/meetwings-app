@@ -54,7 +54,7 @@ export function isTentative(response: string | null | undefined): boolean {
   return r === "tentative" || r === "tentativelyaccepted";
 }
 
-function displayOf(participant: SnapshotParticipant): string {
+export function displayOf(participant: SnapshotParticipant): string {
   const name = participant.name === null ? "" : participant.name.trim();
   return name === "" ? participant.address.trim() : name;
 }
