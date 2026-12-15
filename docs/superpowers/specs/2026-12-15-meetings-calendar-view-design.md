@@ -93,6 +93,20 @@ See the mockup's "Week grid" tab.
     lines 187 and 209), so nothing is filtered or marked tentative for Outlook.
     Parse Graph `attendees[].status.response` into `response`, and add a cargo
     test. The organizer has no status, so leave it `None`.
+  - **Response values are passed through raw, and read in one TS place.** Rust
+    forwards the provider's own string. Google sends `accepted`, `declined`,
+    `tentative`, `needsAction`; Graph sends `accepted`, `declined`,
+    `tentativelyAccepted`, `notResponded`, `none`, `organizer`. A missing
+    `status` stays `None`. A single TS helper (for example `isTentative` next to
+    `groupAttendees`) is true for both `tentative` and `tentativelyAccepted`.
+    Declined is `declined` on both, so `buildSnapshot`'s existing filter
+    (`calendar-snapshot.ts:66`) covers Outlook unchanged. Nothing else compares
+    response strings directly.
+  - **Outlook "You" is best effort.** Graph `ownAddress` is a UPN claim that may
+    not equal the SMTP address in `attendees[]` (`src/types/calendar.ts:105-111`).
+    When it matches no participant, "You" is not pinned first and Team is
+    grouped by the `ownAddress` domain. This is an accepted limit; do not add a
+    Graph `/me` call for it.
   - A recorded meeting shows tentative too. `SnapshotParticipant` gains an
     optional `response: string | null`. `buildSnapshot` copies it, and
     `parseSnapshot` reads it when it is a string and leaves it `null` otherwise,
@@ -117,10 +131,18 @@ See the mockup's "Week grid" tab.
   `isMeetingEvent` in `src/lib/calendar/current-meeting.ts`. Google
   working-location and out-of-office entries are hidden too, so they do not
   fill the all-day row. This may need `eventType` added to `EVENT_FIELDS`; the
-  builder decides how.
+  builder decides how. Outlook gets the same treatment: add `showAs` to the
+  Graph `$select` (`src-tauri/src/graph/calendar.rs:253`) and hide events whose
+  `showAs` is `oof` or `workingElsewhere`.
 - **No calendar connected:** both views show recordings only. The List looks like
   today's list plus the one-line summaries. The grid places recordings at their
   recorded times.
+- **Empty state.** Today the page replaces the whole list area, search
+  included, with `<Empty "No conversations found">` when there are no
+  conversations (`src/pages/meetings/index.tsx:359-366`). Show that Empty state
+  only when there are no conversations **and** no calendar items. Otherwise
+  render the toggle, search and both views, so a new user with a connected
+  calendar and no recordings still sees Upcoming and the grid.
 - **Calendar read fails:** recordings still show. A short line above the view
   names the calendar that could not be read and why, using the existing error
   codes (`GoogleErrorCode`, `GraphErrorCode` in `src/types/calendar.ts`).
@@ -280,6 +302,33 @@ In `useGoogleMeetingCapture`. Renaming the hook is optional; keep the diff small
   This is a change from today, where "several" saves nothing. In conversation
   the user was told "biggest overlap", but at capture start the recording's end
   is unknown. "Started most recently and contains now" is the computable version.
+  Existing assertions in `src/tests/google-meeting-capture.test.tsx` that
+  "several" deletes the snapshot change with this; update them, do not delete
+  them.
+- **Ordering and guards in `read`** (`src/hooks/useGoogleMeetingCapture.ts`):
+  - When Google has a usable pick, its snapshot is set in `pending` and flushed
+    before the Outlook await, as today.
+  - When Google has no usable pick, nothing is written yet: the save-or-delete
+    decision waits for Outlook. There is no interim `delete`.
+  - After the Outlook await, the snapshot path re-checks `seq === readSeq` and
+    `gen === convGen` (the `gen` captured before the first await) before it
+    sets `pending`. It must **not** check `tickGen`: `odooTargetsCleared` bumps
+    only `tickGen` and "drops a late tick but never the snapshot"
+    (`useGoogleMeetingCapture.ts:97`). The Notion tick keeps its own
+    `seq`/`tickGen` guard (`:199`).
+  - A `conversationLoaded` or `newConversationStarted` during the Outlook wait
+    bumps `convGen`, so the late Outlook result writes nothing and renames
+    nothing.
+  - **A Google connect during the wait.** The connection listener bumps
+    `readSeq` and re-reads only when `arm` is set (`:114-117`). For an
+    Outlook-only user `arm` is null, so the in-flight read would be dropped with
+    no re-read and no snapshot. Keep the in-flight capture's `{ at, rec, gen }`
+    in a ref until its read finishes, and have the connection listener re-read
+    for it as well as for `arm`.
+- **Outlook capture failures are not retried.** An Outlook `error` or
+  `timeout` at capture logs through `detectionLog` and saves nothing. There is
+  no amber warning and no `arm` re-read for Outlook. G4 is therefore best effort
+  on a transient Graph failure; this is an accepted limit.
 - **Unchanged:**
   - the Google read still happens first;
   - the Google snapshot is still flushed before the Outlook await when Google has
@@ -294,14 +343,21 @@ In `useGoogleMeetingCapture`. Renaming the hook is optional; keep the diff small
   valid Outlook snapshot. Instead, the reconnect re-read:
   - also reads Outlook for the same capture time (`fetchMeetingsBetween` around
     `at`), and applies the same Google-then-Outlook decision;
-  - writes `delete` only when neither provider has a usable pick;
+  - writes `delete` only when Google is `ok` with no usable pick **and** Outlook
+    is `ok` with no usable pick or `absent`. When the Outlook re-read is `error`
+    or `timeout`, it writes nothing, so a transient Graph failure cannot delete
+    the Outlook snapshot saved at capture (the capture moment has passed and it
+    could never be rebuilt);
   - may replace an Outlook snapshot with a Google pick, because Google wins.
     The title follows; see section 2.
-- **Graph event ids.** Consider sending `Prefer: IdType="ImmutableId"` on the
-  Graph calendarView read, so an Outlook event's id cannot change after a
-  recording is linked to it. No Graph snapshot exists before this ships, so the
-  switch is safe for snapshots. Check that nothing else stores a Graph event id
-  first. The builder decides.
+- **Graph event ids: decide in the plan, before any Outlook snapshot code.**
+  Sending `Prefer: IdType="ImmutableId"` on the Graph calendarView read keeps an
+  Outlook event's id stable after a recording is linked to it. The choice is a
+  one-way door: once Outlook snapshots exist, their keys (and the Notion page
+  keys stored from `snap?.key`, `src/lib/notion/send.ts:313`) stop linking if
+  the id format changes. The default is to switch now. First check that nothing
+  else stores a Graph event id; if something does, do not switch, and record in
+  the code that the id format must never change.
 - **Add `source: "google" | "outlook"` to `CalendarSnapshot`.** `buildSnapshot`
   takes it as an argument. `parseSnapshot` reads it when it is one of the two
   values and leaves it `null` otherwise. Older rows therefore parse, and Notion
@@ -324,7 +380,16 @@ In `useGoogleMeetingCapture`. Renaming the hook is optional; keep the diff small
   - the `CONVERSATION_RENAMED_KEY` localStorage write with its timestamp nonce
     (see `commitRename` in `src/pages/meetings/index.tsx`).
 
-  This way the overlay and the List repaint.
+  `applyCalendarTitle` runs in the **overlay** webview, where the capture hook
+  (`src/pages/app/components/completion/index.tsx`) and the conversation INSERT
+  live. Its window event reaches only the overlay. The localStorage write
+  fires a `storage` event in the other webviews, but the dashboard's
+  `useHistory` does not listen for it today (`src/hooks/useHistory.ts:83-104`
+  listens only for the window event, and the page's own comment says the key is
+  "for the overlay webview"). So **add a `storage` listener for
+  `CONVERSATION_RENAMED_KEY` to `useHistory`** that patches the title exactly as
+  its `conversation-title-updated` handler does. The dashboard's focus refresh
+  (section 4) is the backstop.
 - **Race.** The snapshot can be saved before the conversation row exists. The
   title must land whichever of the two happens second:
   - after a snapshot save, call `applyCalendarTitle`;
@@ -342,12 +407,25 @@ In `useGoogleMeetingCapture`. Renaming the hook is optional; keep the diff small
 ### 3. Reading a date range from both calendars
 
 - **Rust.** Both calendar reads must return complete results for a range of up
-  to ~3 weeks:
+  to ~5 weeks (the List's range with "Show more upcoming" used 3 times):
   - Google: add `nextPageToken` to `fields` and follow it;
   - Graph: follow `@odata.nextLink`;
   - raise the page size where the API allows;
   - add a hard page cap, so a broken response cannot loop forever (e.g. ~10
     pages);
+  - **no partial results.** Reaching the cap, or any page after the first
+    failing, returns the provider's existing error code (`BAD_RESPONSE` for the
+    cap, the usual network/HTTP code for a failed page), never a silently
+    truncated list. The page shows its error line and recordings still show;
+  - **Graph `@odata.nextLink`:** send the same `Prefer` headers on every page
+    request (`PREFER_UTC`, plus `IdType="ImmutableId"` if chosen). `nextLink`
+    keeps the query but not the headers, and without `PREFER_UTC` page 2 comes
+    back in local time and `utc_millis` rejects it
+    (`src-tauri/src/graph/calendar.rs:126-132`, `:258`). The URL comes from the
+    response body and is sent with the bearer token, so require it to start
+    with `https://graph.microsoft.com/`; otherwise return `BAD_RESPONSE`;
+  - raising the page size breaks the existing assertion on `maxResults=50`
+    (`src-tauri/src/google/calendar.rs:524`); update it;
   - update the two "deliberate, not an oversight" doc comments;
   - keep the pure parse functions pure, and add `cargo test` cases for the page
     follow-up.
@@ -370,9 +448,31 @@ In `useGoogleMeetingCapture`. Renaming the hook is optional; keep the diff small
 
   Only one read per provider and range may be in flight; a stale result must
   never overwrite a newer one.
-- **Ranges:**
-  - List: now − 14 days to end of today + 7 days. "Show more upcoming" extends
-    the end by 7 days.
+- **Hook contract details:**
+  - **No wrong-range render.** The return value is derived synchronously from
+    the cache by the current range key (for example `useSyncExternalStore`, or
+    state keyed by range), so after ‹ › the hook never returns the previous
+    week's events for a render. A result whose key differs from the current key
+    is stored in the cache but not returned.
+  - **Listeners read the current range from a ref.** The focus and
+    connection-change listeners register once (`[]`), so they must read the
+    range from a ref, not close over the mount-time range
+    (`src/hooks/useMeetingLogQueue.ts:517`, `:538-545` show the pattern).
+  - **A failed refresh keeps what was showing.** Per provider, keep the last
+    good `events` alongside the error, so an offline focus shows the error line
+    without wiping Upcoming.
+  - **Connection changes.** On `GOOGLE_CONNECTION_CHANGED_EVENT` (or the Graph
+    equivalent), bump that provider's generation so in-flight results are
+    discarded, clear that provider's cache entries, and re-read. The in-flight
+    dedupe must not swallow this re-read.
+  - **Bounded cache.** Keep at most ~20 range entries per provider (drop the
+    oldest), so the module-level map cannot grow for the app's lifetime.
+  - Export a cache-reset helper for tests.
+- **Ranges:** bounds are snapped to local day starts and memoised, so the cache
+  key is stable across renders, mounts and focus. They are recomputed only on a
+  week change, "Show more upcoming", or a day change.
+  - List: start of today − 14 days to start of tomorrow + 7 days. "Show more
+    upcoming" extends the end by 7 days, at most 3 times (5 weeks in all).
   - Grid: the visible week, Monday 00:00 to Monday 00:00, local time.
 
 ### 4. Page data: one merged model, built from batched reads
@@ -382,35 +482,65 @@ In `useGoogleMeetingCapture`. Renaming the hook is optional; keep the diff small
     conversation id → snapshot map. The table holds one small row per recorded
     conversation.
   - `listSummaryDigests()`: from `meeting_summaries`, select `conversation_id`,
-    `summary`, `title`, `participants`, `meeting_started_at`,
-    `meeting_ended_at`, giving a conversation id → digest map.
-
-  Reload both when `useHistory` reloads, on window focus, and when a summary is
-  saved, if an event for that exists. Otherwise focus is enough.
+    `summary`, `title`, `participants`, `action_items`, `meeting_started_at`,
+    `meeting_ended_at`, giving a conversation id → digest map. `participants`
+    and `action_items` are parsed with the same safe JSON parse the summary
+    reader uses (`safeJsonParse`, `meeting-context.action.ts:48`). The hover
+    card's "up to 3 action items" comes from here.
+  - Both reads are **independent and never throw**: a failure logs and yields
+    an empty map. They never share a `try`/`catch` or a `Promise.all` rejection
+    path with `listConversations`, whose failure `useHistory` already turns into
+    `[]` (`src/hooks/useHistory.ts:67-69`). A failed digest or snapshot read
+    must never blank the recordings.
+- **`listConversations` also returns `title_source`** (as `titleSource` on
+  `ConversationListItem`), so the List knows which rows are calendar-named
+  (section 5). It is one more column in the existing query
+  (`chat-history.action.ts:262-273`), not a new query.
+- **One coordinated refresh.** `useHistory` loads conversations only on mount
+  (`src/hooks/useHistory.ts:76-78`). If snapshots and digests refreshed on focus
+  and conversations did not, a meeting recorded while the dashboard was hidden
+  would have a snapshot but no row, and the merge would call it "Not recorded".
+  So the page refreshes all three together: on mount and on dashboard window
+  focus it calls `conversations.refreshConversations()` and both batched reads,
+  with one sequence token, so the merge never sees a snapshot newer than its
+  conversation list. A stale refresh (an older token) is discarded.
 - **A pure merge function** (unit-tested) builds `MeetingItem`s from:
   - conversations (`useHistory`);
   - snapshots;
   - digests;
-  - calendar events (`useCalendarRange`).
+  - calendar events (`useCalendarRange`);
+  - `now`, passed in as a parameter (the merge never reads `Date.now()`), so
+    every time boundary is testable.
 
-  Rules:
-  - **Linked recording:** a conversation whose snapshot `key` equals an event's
-    `id` (same provider) becomes one item. It is placed at the snapshot's
-    `startMs`–`endMs`, its participants come from the snapshot, and the live
-    event is dropped. The snapshot is the truth for what happened. It still
-    shows if the event was later moved or deleted.
-  - **Unlinked conversation:** a conversation with no snapshot is placed at
-    `meeting_started_at`–`meeting_ended_at` from its digest, otherwise at
-    `createdAt`–`updatedAt`. In the List it keeps today's `updatedAt` day
-    grouping and order.
-  - **Calendar-only meeting:** an event with no linked recording is "Upcoming"
-    if its start is after now, otherwise "Not recorded".
-  - **Cross-provider duplicates** collapse as described in Shared rules.
-  - **An unlinked recording that overlaps a calendar event.** This covers every
-    recording made before ship, and any new one whose capture reads all failed.
-    The event is not shown as a separate "Not recorded" item when the
-    recording's span lies inside it (`insideEvent`: at least half the recording
-    overlaps the event). This is display-only:
+  Rules, applied in this order:
+  1. **Cross-provider duplicates collapse first** (see Shared rules). The
+     collapsed event keeps both ids, one per provider.
+  2. **Linked recording:** a conversation whose snapshot `key` equals an
+     event's `id` for the snapshot's provider becomes one item. Because step 1
+     ran first, a meeting on both calendars links through either id and leaves
+     no "Not recorded" twin from the other provider. A snapshot with
+     `source: null` was saved before this ships, and only Google was
+     snapshotted then, so **`null` links as `"google"`**. The item is placed at
+     the snapshot's `startMs`–`endMs`, its participants come from the snapshot,
+     and the live event is dropped. The snapshot is the truth for what
+     happened. It still shows if the event was later moved or deleted.
+  3. **Unlinked conversation:** a conversation with no snapshot is placed at
+     `meeting_started_at`–`meeting_ended_at` from its digest, otherwise at
+     `createdAt`–`updatedAt`. The fallback span is bounded: when
+     `updatedAt − createdAt` exceeds 2 hours (an old chat appended weeks later
+     can span weeks), use `createdAt` to `createdAt + 2 h`. In the List it keeps
+     today's `updatedAt` day grouping and order.
+  4. **Calendar-only meeting:** an event with no linked recording is
+     "Upcoming" while its **end** is after `now` (a meeting happening now and
+     not being recorded is still Upcoming, with a "Now" pill), and "Not
+     recorded" only after it has ended.
+  5. **A recording that overlaps a calendar event hides that event's "Not
+     recorded" twin.** This covers every recording made before ship with no
+     snapshot, any new one whose capture reads all failed, and a linked
+     recording whose event id no longer matches (judged by its snapshot span).
+     The event is not shown as a separate "Not recorded" item when the
+     recording's span lies inside it (`insideEvent`: at least half the
+     recording overlaps the event). This is display-only:
     - nothing is saved;
     - the recording keeps its own name and gets no participants from the event,
       which keeps to "don't worry about past meetings";
@@ -418,12 +548,35 @@ In `useGoogleMeetingCapture`. Renaming the hook is optional; keep the diff small
       recorded".
 
     This applies in both views and in any week the grid pages to.
+- **List sort keys.** Recordings, linked or not, keep today's `updatedAt` day
+  grouping and order (G5). "Not recorded" items are grouped by their start
+  day and interleaved by start time.
 - **Keep the memo boundaries cheap.** `ConversationRow` takes primitives. The new
   per-row data (participants, one-line summary, source, time span) must not hand
-  every row a fresh array or object identity on each page render. For example,
-  build per-row objects inside a memo keyed on the source maps, or pass a stable
-  pre-rendered participants model. The 30-second queue tick must still not
-  re-render the list.
+  every row a fresh array or object identity on each page render, **or on each
+  refresh**. The snapshot and digest maps are rebuilt wholesale on every focus
+  refresh, so "a memo keyed on the source maps" alone does not hold: it would
+  hand every row new objects on every focus. Required instead:
+  - row props stay primitive: a pre-joined participants display string (or a
+    `participantsKey` string plus a lookup that returns a cached model), the
+    one-liner as a string, the source as a string, the span as two numbers;
+  - the merge reuses the previous item object when its content is
+    structurally equal, so unchanged rows keep their identity across refreshes;
+  - `ConversationList` never receives the snapshot or digest maps as props.
+    The merge resolves them, and the list's dependency is the merged array;
+  - `useCalendarRange` returns state-stable references when nothing changed.
+
+  The 30-second queue tick must still not re-render the list.
+- **Who owns the clock.** `now` decides Upcoming vs Not recorded, "Today", and
+  the now-line, so it cannot be page state that ticks every minute (that would
+  re-render and re-merge the whole page, which the memo boundaries exist to
+  prevent).
+  - The merge's `now` changes only at the next boundary: the next event start
+    or end in range, or local midnight. A single timer at merge level, outside
+    the memo boundary, fires there.
+  - The minute-level clocks ("In 1 h 40 min", the now-line position) are leaf
+    components with their own `useNow(60_000)`.
+  - A day change also recomputes the range bounds (section 3).
 
 ### 5. List (agenda) view
 
@@ -436,8 +589,9 @@ In `useGoogleMeetingCapture`. Renaming the hook is optional; keep the diff small
   ellipsis. When the full summary is expanded, the one-liner hides.
 - **The expanded summary of a calendar-named recording** starts with the
   mockup's muted line: *Named from the calendar event. The AI suggested "X".*
-  Here "X" is `meeting_summaries.title`. The line is left out when there is no
-  summary title, or when it equals the calendar name. The digest read exposes
+  Here "X" is `meeting_summaries.title`. A recording is "calendar-named" when its
+  `titleSource` is `'calendar'` (section 4). The line is left out when there is
+  no summary title, or when it equals the calendar name. The digest read exposes
   `title` for this, and the grid panel shows the same line.
 
 ### 6. Week grid view
@@ -446,7 +600,13 @@ New components under `src/pages/meetings/components/`, for example
 `WeekGrid.tsx`, `WeekGridPanel.tsx`, `MeetingHoverCard.tsx`.
 
 - **Layout:**
-  - blocks are absolutely positioned by minutes from midnight;
+  - blocks are absolutely positioned by minutes from midnight, computed from the
+    local wall clock (`getHours() * 60 + getMinutes()`), never by subtracting a
+    midnight timestamp, so a DST-change day (23 or 25 hours) still places
+    blocks at their clock time;
+  - an item that crosses midnight, or spans several days, is clipped into one
+    segment per day column it overlaps; a segment never has a negative or
+    over-24-hour height;
   - overlapping blocks share the column in lanes (a small pure layout function,
     unit-tested);
   - the hover card is built on the existing Radix `Popover` (no new dependency),
@@ -493,30 +653,116 @@ New components under `src/pages/meetings/components/`, for example
   and the views show one item with both icons.
 - **Times:** shown in local time. All-day events use their date, with no UTC
   shift. Graph times already arrive as epoch ms from Rust (`startMs`/`endMs`).
-- **The page is open across midnight:** "Today" and the now-line move on the
-  next minute tick.
+- **The page is open across midnight:** "Today" moves when the merge's
+  boundary timer fires at midnight, and the now-line on its own minute tick
+  (section 4, "Who owns the clock").
 
 ## Testing
 
 The repo uses Vitest in `src/tests/` and `cargo test` in `src-tauri`. Note that
 `CLAUDE.md`'s "no automated tests" line is out of date.
 
+Time-dependent tests drive the clock with fake timers and an injected `now`;
+anything that depends on local time runs with a fixed `TZ`.
+
 - **Unit tests:**
-  - the capture snapshot decision (Google one, Outlook one, several → pick,
-    neither → delete, Outlook-only);
-  - `parseSnapshot` with and without `source`;
-  - `applyCalendarTitle` guards (auto → calendar; manual and calendar
-    untouched; blank subject does nothing);
-  - the title-race ordering, both orders;
-  - the merge function (linking, unlinked placement, cross-provider dedupe,
-    filtering of cancelled, declined and solo events);
-  - the lane layout.
-- **Rust:** paging follow-up and the page cap, for both providers.
+  - the capture snapshot decision: Google one; Outlook one; Google several →
+    pick (contains-now and started latest; none contains now → earliest);
+    neither → delete; Outlook-only; Outlook `error`, `absent` and `timeout`;
+  - capture guards: `odooTargetsCleared` during the Outlook wait still saves
+    the snapshot; `conversationLoaded` during the wait writes nothing; a Google
+    connect during an Outlook-only read re-reads;
+  - the reconnect re-read: Google fails at capture and the Outlook pick is
+    kept; a Google reconnect replaces an Outlook snapshot and the title
+    follows; delete only when both are `ok` with no pick; an Outlook `error`
+    on the re-read writes nothing;
+  - the Notion tick still works when Outlook is read unconditionally
+    (`tickEnabled` off → no tick; on → unchanged behaviour);
+  - `parseSnapshot`: with and without `source`; an unknown `source`; a
+    participant `response` that is not a string; old rows lacking both; a
+    `buildSnapshot` → `parseSnapshot` round trip that keeps `response` and
+    `source`;
+  - `isTentative` for `tentative` and `tentativelyAccepted`; `buildSnapshot`
+    filters `declined` for Outlook participants;
+  - `applyCalendarTitle`: auto → calendar; calendar → newer calendar; manual
+    untouched; blank subject does nothing; a subject over `MAX_SUBJECT` is
+    capped; a throwing database returns `false`;
+  - the announce: both channels fire (window event, and the
+    `CONVERSATION_RENAMED_KEY` write with a changing nonce) only when a row
+    changed; `useHistory` patches a title from the `storage` event;
+  - the title-race ordering, both orders, and a manual rename landing between
+    snapshot save and first INSERT winning in both orders;
+  - `useCalendarRange`, with deferred promises: out-of-order range changes
+    (slow week A, fast week B; B wins); no previous-week render after ‹ ›;
+    cache hit on going back to a seen week; dedupe of concurrent reads;
+    refresh on focus and on `GOOGLE_CONNECTION_CHANGED_EVENT` (not swallowed
+    by an in-flight read); one provider failing while the other succeeds; a
+    failed refresh keeping the last good events; cache bound;
+  - the batched reads: each returns an empty map on a database throw;
+  - the merge function: linking; `source: null` linking as Google; the
+    snapshot still showing after its event moved or was deleted; the same id
+    from different providers not linking; cross-provider dedupe before linking
+    (no twin from the other provider) and its near-misses (different name,
+    case and trim, one differing end); unlinked placement and its fallback
+    order (digest span, then the bounded `createdAt`/`updatedAt` span);
+    `insideEvent` suppression for unlinked and stale-linked recordings,
+    including empty spans and exactly-half overlap; Upcoming vs Not recorded
+    by end time, including an event in progress; the 14-day and 7-day
+    boundaries; all-day events; Google working-location / out-of-office and
+    Outlook `oof` / `workingElsewhere` hidden; cancelled, declined and solo
+    events hidden; an unlinked conversation with no summary excluded from the
+    grid but kept in the List; "from transcript" participants; no calendar
+    connected; a calendar read error; structural reuse keeping item identity
+    when nothing changed;
+  - the lane layout: touching events (end == start) do not overlap; chained
+    and 3-way overlaps; an item crossing midnight is clipped per day; the week
+    range and block positions on a DST-change week; weekend columns only when
+    an event falls there; the initial scroll target.
+- **Rust:**
+  - paging, for both providers: multi-page merge; absent next token; page cap
+    reached → error; a later page failing → error (no partial list); a
+    repeated or cyclic token / link stopping at the cap;
+  - Graph: the `Prefer` headers on every page request; a `nextLink` outside
+    `https://graph.microsoft.com/` rejected;
+  - Graph `status.response` for each value (`accepted`, `declined`,
+    `tentativelyAccepted`, `notResponded`, `none`) and a missing `status`; the
+    organizer staying `None`; `showAs` parsed;
+  - Google `eventType` parsed (if added); the `maxResults` assertion updated;
+  - any new `*_events_between` command covered by the "no token field" test.
 - **Page tests:**
+  - **Shared mock defaults first.** The existing page suites mock fixed export
+    lists per module (`src/tests/meetings-page.notion.test.tsx:21-27` exposes
+    four `chat-history.action` functions), so every new leaf the page imports
+    is `undefined` there, and every new unmocked module would reach the real
+    `getDatabase`, `invoke` or `listen`. Add one shared helper in
+    `src/tests/helpers/` that stubs the new leaves with a "no calendar, no
+    snapshots, no digests" default (`useCalendarRange` → both `absent`;
+    `listCalendarSnapshots` / `listSummaryDigests` → empty maps; the new
+    `STORAGE_KEYS` entry), and use it in `meetings-page.test.tsx`,
+    `meetings-page.notion.test.tsx` and `meetings-page.badges.test.ts`;
+  - the page renders and shows recordings when every calendar read returns
+    `absent`, and when one returns `error` (the error line names the calendar
+    and the recordings still show);
   - the toggle persists;
-  - the List shows the Upcoming section and one-line summaries;
-  - the grid shows blocks, the panel's weekly summaries and the select/back
-    flow;
+  - the List shows the Upcoming section, "Show more upcoming" (and its limit),
+    and one-line summaries; the one-liner hides when the summary is expanded;
+    the "Named from the calendar event" line and its omit conditions;
+  - calendar-only rows have no badges, send buttons or rename;
+  - a declined, cancelled or solo event is not shown;
+  - search matches participant names and addresses and calendar-only items in
+    the List, and dims non-matching blocks in the grid;
+  - G5 regressions in the new List: rename on a calendar-titled row, Odoo and
+    Notion send, badges, expand summary;
+  - the grid shows blocks, hover cards (summary and up to 3 action items for
+    recorded meetings only), the panel's weekly summaries and the select/back
+    flow; the selection clears on a week change;
+  - the Empty state shows only when there are no conversations and no calendar
+    items;
+  - **memo boundaries:** advancing the queue tick leaves the
+    `ConversationList` and `ConversationRow` render counts unchanged, and a
+    focus refresh with unchanged data does not re-render unchanged rows;
+  - the clock: fake timers move "In 1 h 40 min", the now-line, an event from
+    Upcoming to Not recorded at its end, and "Today" across midnight;
   - existing `meetings-page.*` suites still pass with leaf-path mocks.
 - **Gates:** `npx tsc --noEmit`, the full `vitest` run, `cargo test`, and
   `npm run lint` with no new errors.
@@ -563,3 +809,24 @@ the code). They are also my calls:
     manual one (`title_source IN ('auto', 'calendar')`).
 15. The mockup's "The AI suggested 'X'" line is in scope.
 16. Google working-location and out-of-office entries are hidden.
+
+These came from the spec review (three reviewers checked this doc against the
+code). They are also my calls:
+
+17. Outlook out-of-office and working-elsewhere entries are hidden too, the
+    same as Google's.
+18. A calendar read that hits the page cap or fails on a later page shows the
+    error line instead of a partial list.
+19. "Show more upcoming" works at most 3 times (5 weeks ahead in all).
+20. A meeting happening now that is not being recorded stays in Upcoming with
+    a "Now" pill; it becomes "Not recorded" only after it ends.
+21. An Outlook read that fails or times out at capture saves nothing and is not
+    retried; Outlook gets no amber warning. Google keeps both.
+22. Outlook "You" is best effort: when Graph's sign-in name does not match an
+    attendee address, "You" is not pinned first.
+23. Graph event ids switch to immutable ids now (unless something already stores
+    a Graph id), because the choice cannot be changed later.
+24. A conversation with no summary span and a long `createdAt`–`updatedAt` gap
+    is drawn as 2 hours from `createdAt` in the grid.
+25. An empty Meetings page with a connected calendar shows Upcoming and the
+    grid instead of "No conversations found".
