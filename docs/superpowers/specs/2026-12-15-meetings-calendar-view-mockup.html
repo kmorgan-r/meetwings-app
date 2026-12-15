@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Meetings: List + Week grid mockup (approved v2)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #ffffff; --fg: #0a0a0a; --muted: #f5f5f5; --mfg: #737373;
+    --border: #e5e5e5; --primary: #171717; --card: #fafafa;
+    --rec: #16a34a; --up: #2563eb; --warn: #b45309; --bad: #dc2626;
+    --r: 10px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: #ececec; }
+  button { font: inherit; cursor: pointer; }
+
+  /* ---------- mockup switcher (not part of the app) ---------- */
+  .switcher { position: sticky; top: 0; z-index: 50; background: #111; color: #fff; padding: 10px 20px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .switcher b { margin-right: 8px; font-weight: 600; }
+  .switcher button { background: #2a2a2a; color: #ddd; border: 1px solid #3a3a3a; border-radius: 8px; padding: 6px 12px; }
+  .switcher button.on { background: #fff; color: #111; border-color: #fff; }
+  .note { max-width: 1240px; margin: 14px auto 0; padding: 12px 16px; background: #fffbe6; border: 1px solid #f0e2a0; border-radius: var(--r); font-size: 13px; }
+  .note ul { margin: 6px 0 0; padding-left: 18px; }
+
+  /* ---------- app frame ---------- */
+  .app { max-width: 1240px; margin: 14px auto 40px; background: var(--bg); border-radius: 14px; box-shadow: 0 6px 30px rgba(0,0,0,.12); display: flex; min-height: 820px; overflow: hidden; }
+  .side { width: 190px; border-right: 1px solid var(--border); padding: 16px 10px; background: #fcfcfc; flex-shrink: 0; }
+  .side .logo { font-weight: 700; padding: 4px 10px 14px; }
+  .side a { display: block; padding: 7px 10px; border-radius: 8px; color: var(--mfg); text-decoration: none; font-size: 13px; }
+  .side a.on { background: var(--muted); color: var(--fg); font-weight: 500; }
+  .page { flex: 1; padding: 22px 28px; min-width: 0; }
+  .page h1 { margin: 0; font-size: 20px; }
+  .page .desc { color: var(--mfg); margin: 2px 0 16px; font-size: 13px; }
+
+  .toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
+  .seg { display: inline-flex; background: var(--muted); border-radius: 9px; padding: 3px; }
+  .seg button { border: 0; background: transparent; padding: 5px 14px; border-radius: 7px; color: var(--mfg); font-size: 13px; }
+  .seg button.on { background: #fff; color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.08); font-weight: 500; }
+  .btn { border: 1px solid var(--border); background: #fff; border-radius: 8px; padding: 5px 11px; font-size: 12.5px; color: var(--fg); }
+  .btn.ghost { border-color: transparent; background: transparent; }
+  .btn.icon { padding: 5px 9px; }
+  .range { font-weight: 600; font-size: 14px; }
+  .spacer { flex: 1; }
+  .search { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px 6px 30px; width: 220px; font-size: 13px; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' fill='none' stroke='%23999' stroke-width='2'%3E%3Ccircle cx='6' cy='6' r='5'/%3E%3Cpath d='m10 10 3 3'/%3E%3C/svg%3E") no-repeat 10px center; }
+  .sources { font-size: 12px; color: var(--mfg); display: flex; gap: 8px; align-items: center; }
+
+  /* ---------- shared bits ---------- */
+  .src { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; font-size: 10px; font-weight: 700; color: #fff; flex-shrink: 0; }
+  .src.g { background: #4285f4; }
+  .src.o { background: #0f6cbd; }
+  .src.none { background: #a3a3a3; }
+  .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--mfg); white-space: nowrap; }
+  .pill .dot { width: 6px; height: 6px; border-radius: 50%; }
+  .pill.rec .dot { background: var(--rec); }
+  .pill.up { color: var(--up); border-color: #bfdbfe; background: #eff6ff; }
+  .pill.missed { color: #a3a3a3; border-style: dashed; }
+  .badge { display: inline-flex; align-items: center; font-size: 11.5px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--border); white-space: nowrap; }
+  .badge.warn { color: var(--warn); }
+  .badge a { color: inherit; }
+  .people { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--mfg); align-items: center; }
+  .grp { display: inline-flex; align-items: center; gap: 6px; }
+  .grp .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .03em; color: #a3a3a3; }
+  .av { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-size: 9.5px; font-weight: 600; color: #fff; flex-shrink: 0; }
+  .who { display: inline-flex; align-items: center; gap: 4px; color: var(--fg); }
+  .who.tent { color: var(--mfg); font-style: italic; }
+  .who.you { color: var(--mfg); }
+  .from-tx { font-size: 12px; color: var(--mfg); font-style: italic; }
+
+  .summary { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); display: grid; gap: 10px; cursor: default; }
+  .summary .box { background: #f7f7f7; border-radius: 8px; padding: 10px 12px; color: #525252; font-size: 13px; }
+  .summary h4 { margin: 0 0 4px; font-size: 12px; font-weight: 600; }
+  .summary ul { margin: 0; padding-left: 16px; color: #525252; font-size: 13px; }
+  .summary .meta { font-size: 11.5px; color: #a3a3a3; }
+  .tags { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  /* ---------- A: agenda ---------- */
+  .day { margin-bottom: 18px; }
+  .dayhead { position: sticky; top: 44px; background: #fff; z-index: 5; padding: 6px 0; font-size: 12px; font-weight: 600; color: var(--mfg); display: flex; gap: 8px; align-items: center; }
+  .dayhead.today { color: var(--fg); }
+  .dayhead .tag { background: var(--fg); color: #fff; border-radius: 5px; padding: 0 6px; font-size: 11px; }
+  .row { display: grid; grid-template-columns: 70px 1fr auto; gap: 14px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r); background: var(--card); margin-bottom: 8px; cursor: pointer; }
+  .row:hover { border-color: #a3a3a3; }
+  .row.missed { background: #fff; opacity: .72; }
+  .row.upcoming { background: #fff; border-left: 3px solid var(--up); }
+  .row .time { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .row .time span { display: block; font-weight: 400; color: var(--mfg); font-size: 12px; }
+  .row .main { min-width: 0; display: grid; gap: 6px; }
+  .tl { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .tl .t { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .act { display: flex; gap: 6px; align-items: flex-start; flex-wrap: wrap; justify-content: flex-end; max-width: 380px; }
+  .row .summary { grid-column: 1 / -1; }
+  .allday { font-size: 12.5px; padding: 6px 12px; border-radius: 8px; background: var(--muted); color: var(--mfg); margin-bottom: 8px; display: flex; gap: 8px; align-items: center; }
+  .nowline { display: flex; align-items: center; gap: 8px; margin: 4px 0 12px; color: var(--bad); font-size: 11.5px; font-weight: 600; }
+  .nowline::after { content: ""; flex: 1; height: 2px; background: var(--bad); border-radius: 2px; }
+  .earlier { text-align: center; margin: 4px 0 14px; }
+
+  /* ---------- B: week grid ---------- */
+  .gridwrap { display: grid; grid-template-columns: 1fr 360px; gap: 16px; align-items: start; }
+  .cal { border: 1px solid var(--border); border-radius: var(--r); overflow: hidden; }
+  .cal-head, .cal-allday, .cal-body { display: grid; grid-template-columns: 48px repeat(5, 1fr); }
+  .cal-head div { padding: 8px 6px; font-size: 12px; color: var(--mfg); border-left: 1px solid var(--border); text-align: center; }
+  .cal-head div:first-child, .cal-allday div:first-child { border-left: 0; }
+  .cal-head .today { color: var(--fg); font-weight: 700; }
+  .cal-head .today b { background: var(--fg); color: #fff; border-radius: 50%; padding: 1px 6px; }
+  .cal-allday { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); min-height: 28px; }
+  .cal-allday div { border-left: 1px solid var(--border); padding: 3px; font-size: 11px; }
+  .cal-allday .ev { background: var(--muted); border-radius: 5px; padding: 2px 6px; color: var(--mfg); }
+  .cal-allday .lbl { font-size: 10px; color: #a3a3a3; display: grid; place-items: center; }
+  .hours { position: relative; }
+  .hours div { height: 56px; font-size: 10.5px; color: #a3a3a3; text-align: right; padding-right: 6px; transform: translateY(-7px); }
+  .hours div:first-child { transform: none; }
+  .col { position: relative; border-left: 1px solid var(--border); background: repeating-linear-gradient(to bottom, transparent 0 55px, #f0f0f0 55px 56px); }
+  .col.today { background-color: #fcfcff; }
+  .blk { position: absolute; left: 3px; right: 3px; border-radius: 6px; padding: 3px 6px; font-size: 11px; overflow: hidden; cursor: pointer; border: 1px solid; line-height: 1.3; }
+  .blk .bt { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .blk .bm { color: inherit; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .blk .avs { display: flex; margin-top: 3px; }
+  .blk .avs .av { width: 16px; height: 16px; font-size: 8px; margin-right: -4px; border: 1.5px solid #fff; }
+  .blk .avs .more { font-size: 10px; margin-left: 8px; align-self: center; }
+  .blk.recorded { background: #ecfdf3; border-color: #86efac; color: #14532d; }
+  .blk.missed { background: repeating-linear-gradient(45deg, #fafafa 0 6px, #f1f1f1 6px 12px); border-color: #e0e0e0; color: #8a8a8a; }
+  .blk.upcoming { background: #eff6ff; border-color: #93c5fd; color: #1e3a8a; }
+  .blk.adhoc { background: #f5f3ff; border-color: #c4b5fd; color: #4c1d95; border-style: dashed; }
+  .blk.sel { box-shadow: 0 0 0 2px var(--fg); z-index: 3; }
+  .gnow { position: absolute; left: 0; right: 0; height: 2px; background: var(--bad); z-index: 4; }
+  .gnow::before { content: ""; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); }
+  .panel { border: 1px solid var(--border); border-radius: var(--r); padding: 16px; position: sticky; top: 60px; display: grid; gap: 12px; max-height: calc(100vh - 80px); overflow: auto; }
+  .panel h3 { margin: 0; font-size: 16px; }
+  .panel .when { color: var(--mfg); font-size: 12.5px; }
+  .panel .plist { display: grid; gap: 6px; }
+  .panel .plist .h { font-size: 11px; text-transform: uppercase; letter-spacing: .03em; color: #a3a3a3; margin-top: 4px; }
+  .panel .plist .p { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+  .panel .plist .p small { color: var(--mfg); }
+  .panel .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .panel .summary { margin-top: 0; }
+  .legend { display: flex; gap: 14px; font-size: 11.5px; color: var(--mfg); margin-top: 10px; flex-wrap: wrap; }
+  .legend span::before { content: ""; display: inline-block; width: 12px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; border: 1px solid; }
+  .legend .l-rec::before { background: #ecfdf3; border-color: #86efac; }
+  .legend .l-miss::before { background: #f1f1f1; border-color: #e0e0e0; }
+  .legend .l-up::before { background: #eff6ff; border-color: #93c5fd; }
+  .legend .l-adhoc::before { background: #f5f3ff; border-color: #c4b5fd; border-style: dashed; }
+
+  /* ---------- List (updated) ---------- */
+  .lrow { padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--r); background: var(--card); margin-bottom: 10px; cursor: pointer; }
+  .lrow .top { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
+  .lrow .left { display: grid; gap: 6px; min-width: 0; }
+  .lrow .right { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .new { outline: 2px dashed #f59e0b; outline-offset: 2px; border-radius: 6px; }
+  .newtag { font-size: 10px; background: #f59e0b; color: #fff; border-radius: 4px; padding: 0 5px; margin-left: 6px; vertical-align: 1px; }
+
+  /* ---------- v2 additions ---------- */
+  .sect { display: flex; align-items: baseline; gap: 8px; margin: 6px 0 4px; font-size: 15px; font-weight: 600; }
+  .sect span { font-size: 12px; font-weight: 400; color: var(--mfg); }
+  .gist { font-size: 12.5px; color: #525252; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gist b { font-weight: 500; color: var(--fg); }
+  .row.missed.compact { padding: 8px 14px; }
+  .hov { position: fixed; z-index: 100; width: 320px; background: #fff; border: 1px solid var(--border); border-radius: var(--r); box-shadow: 0 10px 30px rgba(0,0,0,.15); padding: 12px 14px; display: none; gap: 8px; font-size: 12.5px; pointer-events: none; }
+  .hov h5 { margin: 0; font-size: 13.5px; }
+  .hov .when { color: var(--mfg); }
+  .hov .box { background: #f7f7f7; border-radius: 8px; padding: 8px 10px; color: #525252; }
+  .hov ul { margin: 0; padding-left: 16px; color: #525252; }
+  .hov .hint { color: #a3a3a3; font-size: 11.5px; }
+  .wk { display: grid; gap: 8px; }
+  .wk .head { display: flex; justify-content: space-between; align-items: baseline; }
+  .wk .head h3 { margin: 0; font-size: 15px; }
+  .wk .head span { font-size: 12px; color: var(--mfg); }
+  .wkitem { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: grid; gap: 5px; cursor: pointer; background: var(--card); }
+  .wkitem:hover { border-color: #a3a3a3; }
+  .wkitem .w1 { display: flex; gap: 6px; align-items: center; font-size: 13px; font-weight: 500; }
+  .wkitem .w0 { font-size: 11.5px; color: var(--mfg); display: flex; justify-content: space-between; gap: 6px; }
+  .wkitem .txt { font-size: 12.5px; color: #525252; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .wkitem .avrow { display: flex; }
+  .wkitem .avrow .av { width: 18px; height: 18px; font-size: 8.5px; margin-right: -4px; border: 1.5px solid #fff; }
+  .back { justify-self: start; }
+</style>
+</head>
+<body>
+
+<div class="switcher">
+  <b>Mockup</b>
+  <button data-show="list" class="on">List (agenda)</button>
+  <button data-show="grid">Week grid</button>
+</div>
+
+<div class="note" id="note"></div>
+
+<div class="app">
+  <nav class="side">
+    <div class="logo">Meetwings</div>
+    <a>Dashboard</a><a class="on">Meetings</a><a>System prompts</a><a>Context memory</a><a>Cost tracking</a><a>Integrations</a><a>Settings</a>
+  </nav>
+  <main class="page">
+    <h1>Meetings</h1>
+    <p class="desc">Your conversations, and the meetings waiting to reach Odoo and Notion.</p>
+    <div class="toolbar" id="toolbar"></div>
+    <div id="view"></div>
+  </main>
+</div>
+
+<script>
+// ---------------- fake data (today = Tue Dec 15, 2026, now = 11:20) ----------------
+const TEAM = "northwind.no";
+const NOW = { day: "2026-12-15", h: 11, m: 20 };
+const DAYS = [
+  ["2026-12-14", "Mon, Dec 14"], ["2026-12-15", "Tue, Dec 15"], ["2026-12-16", "Wed, Dec 16"],
+  ["2026-12-17", "Thu, Dec 17"], ["2026-12-18", "Fri, Dec 18"],
+];
+const P = (name, domain, extra = {}) => ({ name, domain, ...extra });
+const YOU = P("You", TEAM, { you: true });
+const INGRID = P("Ingrid Halvorsen", TEAM), LARS = P("Lars Eide", TEAM), SIRI = P("Siri Dahl", TEAM), ANDERS = P("Anders Lie", TEAM);
+
+const SUM_ACME = {
+  text: "Scope review for Acme's EPD. Agreed to cover the three steel-frame SKUs first and leave the aluminium variant for Q2. Acme will send updated BOMs by Friday.",
+  topics: ["EPD scope", "BOM quality", "Timeline"],
+  actions: ["Marte: send updated BOMs for SKUs 101–103 (Fri)", "You: share draft system boundary diagram", "Ingrid: confirm PCR choice with verifier"],
+  decisions: ["Aluminium variant moves to Q2", "Use EN 15804+A2 PCR"],
+  meta: "38 min · 64 exchanges",
+};
+const SUM_FJORD = {
+  text: "Kickoff for the Fjordkraft pilot. Walked through onboarding steps and data access. Their team wants a weekly check-in until go-live.",
+  topics: ["Pilot onboarding", "Data access"],
+  actions: ["Even: grant read access to meter data", "You: send weekly check-in invite"],
+  decisions: ["Go-live target: Jan 20"],
+  meta: "52 min · 88 exchanges",
+};
+const SUM_STAND = { text: "Short standup. Release 1.9.1 shipped; overlay drag fix verified on Windows.", topics: ["Release"], actions: ["Lars: write release notes"], decisions: [], meta: "11 min · 14 exchanges" };
+const SUM_WEEKLY = { text: "Product weekly. Calendar view for the Meetings page discussed; agreed to brainstorm layout options.", topics: ["Roadmap", "Meetings page"], actions: ["You: mock up calendar view"], decisions: [], meta: "29 min · 41 exchanges" };
+const SUM_ADHOC = { text: "Quick call about pricing tiers for the team plan. Discussed seat-based vs usage-based pricing.", topics: ["Pricing"], actions: ["Kari: send competitor price sheet"], decisions: [], meta: "9 min · 12 exchanges", participants: ["Kari", "Ole"] };
+
+const M = [
+  // Mon
+  { id: "w1", day: "2026-12-14", s: "09:00", e: "09:30", title: "Product weekly", src: "g", state: "recorded", msgs: 41,
+    people: [YOU, INGRID, LARS, SIRI], odoo: null, notion: { label: "In Notion" }, sum: SUM_WEEKLY },
+  { id: "acme", day: "2026-12-14", s: "13:00", e: "14:00", title: "Acme AS — EPD scope review", ai: "Steel Frame Product Discussion", src: "o", state: "recorded", msgs: 64,
+    people: [YOU, INGRID, P("Marte Solberg", "acme.no"), P("Jonas Berg", "acme.no"), P("Verifier Desk", "epd-norge.no")],
+    odoo: { label: "Sent to Odoo · Acme AS" }, notion: { label: "In Notion" }, sum: SUM_ACME },
+  { id: "oo1", day: "2026-12-14", s: "15:30", e: "16:00", title: "1:1 Ingrid", src: "g", state: "missed", people: [YOU, INGRID] },
+  // Tue (today)
+  { id: "st", day: "2026-12-15", s: "08:30", e: "08:45", title: "Standup", src: "g", state: "recorded", msgs: 14,
+    people: [YOU, INGRID, LARS, SIRI, ANDERS], odoo: "send", notion: "send", sum: SUM_STAND },
+  { id: "fjord", day: "2026-12-15", s: "09:30", e: "10:30", title: "Fjordkraft — pilot kickoff", ai: "Casual Greeting and Check-In", src: "o", state: "recorded", msgs: 88,
+    people: [YOU, LARS, P("Even Moe", "fjordkraft.no"), P("Hanne Ruud", "fjordkraft.no", { tentative: true }), P("kari.n@gmail.com", "gmail.com")],
+    odoo: { label: "Needs a contact", warn: true }, notion: { label: "Waiting for Notion", muted: true }, sum: SUM_FJORD },
+  { id: "adhoc", day: "2026-12-15", s: "10:45", e: "10:54", title: "Pricing tiers for team plan", src: null, state: "adhoc", msgs: 12,
+    people: [], odoo: "send", notion: "send", sum: SUM_ADHOC },
+  { id: "stat", day: "2026-12-15", s: "13:00", e: "13:45", title: "Statkraft — intro call", src: "o", state: "upcoming",
+    people: [YOU, P("Tor Aas", "statkraft.no"), P("Lene Vik", "statkraft.no", { tentative: true })] },
+  { id: "dr", day: "2026-12-15", s: "15:00", e: "15:30", title: "Design review", src: "g", state: "upcoming", people: [YOU, SIRI, ANDERS] },
+  // Wed
+  { id: "sw", day: "2026-12-16", s: "09:00", e: "09:45", title: "Sales weekly", src: "o", state: "upcoming", people: [YOU, LARS, ANDERS, SIRI, INGRID] },
+  { id: "hydro", day: "2026-12-16", s: "14:00", e: "15:00", title: "Hydro — follow-up on LCA results", src: "o", state: "upcoming",
+    people: [YOU, INGRID, P("Pål Nygård", "hydro.com"), P("Mia Strand", "hydro.com"), P("Ali Khan", "hydro.com")] },
+  // Thu
+  { id: "board", day: "2026-12-17", s: "10:00", e: "11:30", title: "Board prep", src: "g", state: "upcoming", people: [YOU, INGRID] },
+  { id: "acme2", day: "2026-12-17", s: "13:00", e: "13:30", title: "Acme AS — draft review", src: "o", state: "upcoming",
+    people: [YOU, INGRID, P("Marte Solberg", "acme.no"), P("Jonas Berg", "acme.no")] },
+  // Fri
+  { id: "xmas", day: "2026-12-18", allDay: true, title: "Christmas party", src: "g", state: "upcoming", people: [] },
+  { id: "lunch", day: "2026-12-18", s: "11:30", e: "12:30", title: "Team lunch", src: "g", state: "upcoming", people: [YOU, INGRID, LARS, SIRI, ANDERS] },
+];
+
+// ---------------- helpers ----------------
+const COLORS = ["#ef4444", "#f59e0b", "#10b981", "#3b82f6", "#8b5cf6", "#ec4899", "#14b8a6", "#6366f1"];
+const hash = (s) => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
+const initials = (n) => n.includes("@") ? n[0].toUpperCase() : n.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase();
+const avatar = (p) => `<span class="av" style="background:${p.you ? "#525252" : COLORS[hash(p.name) % COLORS.length]}" title="${p.name}">${initials(p.name)}</span>`;
+const short = (p) => p.you ? "You" : p.name.includes("@") ? p.name : p.name.split(" ")[0] + " " + p.name.split(" ")[1][0] + ".";
+const minutes = (t) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+const nowMin = NOW.h * 60 + NOW.m;
+
+// Same grouping rule as groupAttendees(): team first, then external companies A-Z, then free-mail guests.
+function groups(people) {
+  const team = [], ext = new Map(), guests = [];
+  for (const p of people) {
+    if (p.domain === TEAM) team.push(p);
+    else if (p.domain === "gmail.com") guests.push(p);
+    else (ext.get(p.domain) || ext.set(p.domain, []).get(p.domain)).push(p);
+  }
+  const out = [];
+  if (team.length) out.push(["Team", team]);
+  [...ext.keys()].sort().forEach((d) => out.push([d.split(".")[0].replace(/^./, (c) => c.toUpperCase()), ext.get(d)]));
+  if (guests.length) out.push(["Guests", guests]);
+  return out;
+}
+
+function peopleInline(m, max = 6) {
+  if (!m.people.length) {
+    return m.sum?.participants
+      ? `<span class="from-tx">No calendar event · from transcript: ${m.sum.participants.join(", ")}</span>`
+      : `<span class="from-tx">No participants</span>`;
+  }
+  let left = max;
+  const gs = groups(m.people).map(([lbl, ps]) => {
+    const shown = ps.slice(0, Math.max(0, left)); left -= shown.length;
+    const more = ps.length - shown.length;
+    if (!shown.length) return more ? `<span class="grp"><span class="lbl">${lbl}</span>+${more}</span>` : "";
+    return `<span class="grp"><span class="lbl">${lbl}</span>${shown.map((p) =>
+      `<span class="who ${p.you ? "you" : ""} ${p.tentative ? "tent" : ""}" title="${p.tentative ? "Tentative" : ""}">${avatar(p)}${short(p)}${p.tentative ? "?" : ""}</span>`).join("")}${more ? ` +${more}` : ""}</span>`;
+  });
+  return gs.join("");
+}
+
+function statusPill(m) {
+  if (m.state === "recorded") return `<span class="pill rec"><span class="dot"></span>Recorded · ${m.msgs} messages</span>`;
+  if (m.state === "adhoc") return `<span class="pill rec"><span class="dot"></span>Recorded · ${m.msgs} messages</span>`;
+  if (m.state === "missed") return `<span class="pill missed">Not recorded</span>`;
+  if (m.allDay) return `<span class="pill">All day</span>`;
+  if (m.day === NOW.day) {
+    const d = minutes(m.s) - nowMin, h = Math.floor(d / 60), mm = d % 60;
+    return `<span class="pill up">In ${h ? h + " h " : ""}${mm} min</span>`;
+  }
+  return `<span class="pill up">Upcoming</span>`;
+}
+
+function integrations(m) {
+  if (!(m.state === "recorded" || m.state === "adhoc")) return "";
+  let h = "";
+  if (m.odoo === "send") h += `<button class="btn" onclick="event.stopPropagation()">Send to Odoo</button>`;
+  else if (m.odoo) h += `<span class="badge ${m.odoo.warn ? "warn" : ""}">${m.odoo.label}</span>`;
+  if (m.notion === "send") h += `<button class="btn" onclick="event.stopPropagation()">Send to Notion</button>`;
+  else if (m.notion) h += `<span class="badge" style="${m.notion.muted ? "color:#737373" : ""}">${m.notion.muted ? m.notion.label : `<a href="#" onclick="event.stopPropagation();return false">${m.notion.label}</a>`}</span>`;
+  return h;
+}
+
+function summaryHtml(m) {
+  const s = m.sum;
+  if (!s) return "";
+  const li = (xs) => `<ul>${xs.map((x) => `<li>${x}</li>`).join("")}</ul>`;
+  return `<div class="summary" onclick="event.stopPropagation()">
+    ${m.ai ? `<div class="meta">Named from the calendar event. The AI suggested “${m.ai}”.</div>` : ""}
+    <div class="box">${s.text}</div>
+    <div><h4>Topics</h4><div class="tags">${s.topics.map((t) => `<span class="badge">${t}</span>`).join("")}</div></div>
+    ${s.actions.length ? `<div><h4>Action items</h4>${li(s.actions)}</div>` : ""}
+    ${s.decisions.length ? `<div><h4>Decisions</h4>${li(s.decisions)}</div>` : ""}
+    <div class="meta">${s.meta} · <a href="#" onclick="return false">Open conversation →</a></div>
+  </div>`;
+}
+
+const srcIcon = (m) => m.src === "g" ? `<span class="src g" title="Google Calendar">G</span>`
+  : m.src === "o" ? `<span class="src o" title="Outlook">O</span>`
+  : `<span class="src none" title="No calendar event">–</span>`;
+
+// ---------------- toolbars ----------------
+const segHtml = (on) => `<div class="seg"><button class="${on === "list" ? "on" : ""}">List</button><button class="${on === "cal" ? "on" : ""}">Calendar</button></div>`;
+const sources = `<span class="sources"><span class="src g">G</span>Google <span class="src o">O</span>Outlook</span>`;
+
+// ---------------- List (agenda) ----------------
+const open = new Set(["acme"]);
+const DAY_LABEL = Object.fromEntries(DAYS);
+const sortKey = (m) => m.day + (m.allDay ? "00:00" : m.s);
+const isRecorded = (m) => m.state === "recorded" || m.state === "adhoc";
+const gist = (m) => m.sum ? `<div class="gist"><b>Summary:</b> ${m.sum.text}</div>` : "";
+
+function rowHtml(m) {
+  if (m.allDay) return `<div class="allday">${srcIcon(m)}<b>${m.title}</b> · All day</div>`;
+  const compact = m.state === "missed";
+  return `<div class="row ${compact ? "missed compact" : ""} ${m.state === "upcoming" ? "upcoming" : ""}" data-id="${m.id}">
+    <div class="time">${m.s}<span>${m.e}</span></div>
+    <div class="main">
+      <div class="tl">${srcIcon(m)}<span class="t">${m.title}</span>${statusPill(m)}</div>
+      <div class="people">${peopleInline(m)}</div>
+      ${open.has(m.id) ? "" : gist(m)}
+    </div>
+    <div class="act">${integrations(m)}${m.sum ? `<button class="btn ghost" data-toggle="${m.id}">${open.has(m.id) ? "Hide summary" : "Show summary"}</button>` : ""}</div>
+    ${open.has(m.id) ? summaryHtml(m) : ""}
+  </div>`;
+}
+
+function dayBlocks(items, newestFirst) {
+  const days = [...new Set(items.map((m) => m.day))];
+  let h = "";
+  for (const day of days) {
+    const isToday = day === NOW.day;
+    const rows = items.filter((m) => m.day === day);
+    h += `<div class="day"><div class="dayhead ${isToday ? "today" : ""}">${isToday ? `<span class="tag">Today</span>` : ""}${DAY_LABEL[day]}</div>`;
+    h += rows.map(rowHtml).join("") + `</div>`;
+  }
+  return h;
+}
+
+function renderList() {
+  document.getElementById("toolbar").innerHTML = `${segHtml("list")}<span class="spacer"></span>${sources}<input class="search" placeholder="Search meetings or people…">`;
+  const upcoming = M.filter((m) => m.state === "upcoming").sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+  const past = M.filter((m) => m.state !== "upcoming").sort((a, b) => sortKey(b).localeCompare(sortKey(a)));
+  let h = `<div class="sect">Upcoming <span>next 7 days, soonest first</span></div>`;
+  h += dayBlocks(upcoming);
+  h += `<div class="earlier"><button class="btn ghost">Show more upcoming</button></div>`;
+  h += `<div class="sect">Past <span>newest first, like today's list</span></div>`;
+  h += dayBlocks(past);
+  const v = document.getElementById("view");
+  v.innerHTML = h;
+  v.querySelectorAll("[data-toggle]").forEach((b) => b.onclick = (e) => {
+    e.stopPropagation(); const id = b.dataset.toggle; open.has(id) ? open.delete(id) : open.add(id); renderList();
+  });
+}
+
+// ---------------- Week grid ----------------
+let selected = null;
+const H0 = 8, H1 = 17, PX = 56;
+function renderGrid() {
+  document.getElementById("toolbar").innerHTML = `${segHtml("cal")}
+    <button class="btn icon">‹</button><button class="btn">Today</button><button class="btn icon">›</button>
+    <span class="range">Dec 14 – 18, 2026</span><span class="spacer"></span>${sources}<input class="search" placeholder="Search meetings or people…">`;
+  const head = `<div class="cal-head"><div></div>${DAYS.map(([d, l]) => `<div class="${d === NOW.day ? "today" : ""}">${l.split(",")[0]} ${d === NOW.day ? `<b>${l.split(" ")[2]}</b>` : l.split(" ")[2]}</div>`).join("")}</div>`;
+  const allday = `<div class="cal-allday"><div class="lbl">all day</div>${DAYS.map(([d]) => `<div>${M.filter((m) => m.day === d && m.allDay).map((m) => `<div class="ev">${m.title}</div>`).join("")}</div>`).join("")}</div>`;
+  let hours = `<div class="hours">`; for (let i = H0; i < H1; i++) hours += `<div>${String(i).padStart(2, "0")}:00</div>`; hours += `</div>`;
+  let cols = "";
+  for (const [d] of DAYS) {
+    let c = `<div class="col ${d === NOW.day ? "today" : ""}" style="height:${(H1 - H0) * PX}px">`;
+    for (const m of M.filter((x) => x.day === d && !x.allDay)) {
+      const top = (minutes(m.s) - H0 * 60) / 60 * PX, ht = Math.max(22, (minutes(m.e) - minutes(m.s)) / 60 * PX - 2);
+      const ppl = m.people.filter((p) => !p.you);
+      const avs = ht > 50 && ppl.length ? `<div class="avs">${ppl.slice(0, 3).map(avatar).join("")}${ppl.length > 3 ? `<span class="more">+${ppl.length - 3}</span>` : ""}</div>` : "";
+      c += `<div class="blk ${m.state} ${selected === m.id ? "sel" : ""}" data-id="${m.id}" style="top:${top}px;height:${ht}px">
+        <div class="bt">${m.title}</div>${ht > 34 ? `<div class="bm">${m.s}–${m.e}${isRecorded(m) ? " · ●" : ""}</div>` : ""}${avs}</div>`;
+    }
+    if (d === NOW.day) c += `<div class="gnow" style="top:${(nowMin - H0 * 60) / 60 * PX}px"></div>`;
+    c += `</div>`;
+    cols += c;
+  }
+  const cal = `<div><div class="cal">${head}${allday}<div class="cal-body">${hours}${cols}</div></div>
+    <div class="legend"><span class="l-rec">Recorded</span><span class="l-adhoc">Recorded, no calendar event</span><span class="l-miss">Past, not recorded</span><span class="l-up">Upcoming</span></div></div>`;
+  const v = document.getElementById("view");
+  const m = selected && M.find((x) => x.id === selected);
+  v.innerHTML = `<div class="gridwrap">${cal}<aside class="panel" id="panel">${m ? panelHtml(m) : weekSummariesHtml()}</aside></div><div class="hov" id="hov"></div>`;
+  const hov = document.getElementById("hov");
+  v.querySelectorAll(".blk").forEach((b) => {
+    const mm = M.find((x) => x.id === b.dataset.id);
+    b.onclick = () => { selected = mm.id; hov.style.display = "none"; renderGrid(); };
+    b.onmouseenter = () => {
+      hov.innerHTML = hoverHtml(mm); hov.style.display = "grid";
+      const r = b.getBoundingClientRect(), w = 320;
+      const left = r.right + 8 + w > window.innerWidth ? r.left - w - 8 : r.right + 8;
+      hov.style.left = left + "px"; hov.style.top = Math.min(r.top, window.innerHeight - hov.offsetHeight - 10) + "px";
+    };
+    b.onmouseleave = () => { hov.style.display = "none"; };
+  });
+  v.querySelectorAll("[data-pick]").forEach((x) => x.onclick = () => { selected = x.dataset.pick; renderGrid(); });
+  v.querySelectorAll("[data-back]").forEach((x) => x.onclick = () => { selected = null; renderGrid(); });
+}
+
+function hoverHtml(m) {
+  const li = (xs) => `<ul>${xs.slice(0, 3).map((x) => `<li>${x}</li>`).join("")}</ul>`;
+  return `<h5>${m.title}</h5><div class="when">${DAY_LABEL[m.day]} · ${m.s} – ${m.e}</div>
+    <div class="people">${peopleInline(m, 8)}</div>
+    ${m.sum ? `<div class="box">${m.sum.text}</div>${m.sum.actions.length ? `<div><b>Action items</b>${li(m.sum.actions)}</div>` : ""}<div class="hint">Click to open the full summary</div>`
+      : m.state === "upcoming" ? `<div class="hint">Upcoming · click for details</div>` : `<div class="hint">Not recorded</div>`}`;
+}
+
+function weekSummariesHtml() {
+  const rec = M.filter((m) => isRecorded(m)).sort((a, b) => sortKey(b).localeCompare(sortKey(a)));
+  return `<div class="wk"><div class="head"><h3>This week's summaries</h3><span>${rec.length} recorded</span></div>
+    ${rec.map((m) => `<div class="wkitem" data-pick="${m.id}">
+      <div class="w0"><span>${DAY_LABEL[m.day]} · ${m.s}</span><span class="avrow">${m.people.filter((p) => !p.you).slice(0, 4).map(avatar).join("")}</span></div>
+      <div class="w1">${srcIcon(m)}${m.title}</div>
+      <div class="txt">${m.sum.text}</div>
+    </div>`).join("")}
+  </div>`;
+}
+
+function panelHtml(m) {
+  const plist = m.people.length
+    ? groups(m.people).map(([lbl, ps]) => `<div class="h">${lbl}${lbl !== "Team" && lbl !== "Guests" ? ` · ${ps[0].domain}` : ""}</div>` +
+        ps.map((p) => `<div class="p">${avatar(p)}<span>${p.you ? "You" : p.name}</span>${p.tentative ? "<small>tentative</small>" : ""}</div>`).join("")).join("")
+    : `<span class="from-tx">${m.sum?.participants ? "No calendar event · from transcript: " + m.sum.participants.join(", ") : "No participants"}</span>`;
+  return `<button class="btn ghost back" data-back>← This week's summaries</button>
+    <div style="display:flex;gap:8px;align-items:center">${srcIcon(m)}<h3>${m.title}</h3></div>
+    <div class="when">${DAY_LABEL[m.day]} · ${m.allDay ? "All day" : m.s + " – " + m.e}</div>
+    <div>${statusPill(m)}</div>
+    <div class="plist">${plist}</div>
+    ${integrations(m) ? `<div class="actions">${integrations(m)}</div>` : ""}
+    ${m.sum ? summaryHtml(m) : m.state === "upcoming" ? `<div class="meta" style="font-size:12px;color:#737373">Not started yet.</div>` : `<div class="meta" style="font-size:12px;color:#737373">This meeting wasn't recorded.</div>`}`;
+}
+
+// ---------------- switcher ----------------
+const NOTES = {
+  list: `<b>List (agenda).</b> Today's list, extended. <b>Upcoming</b> sits at the top (next 7 days, soonest first). <b>Past</b> comes below, newest first, the same order as today. Calendar meetings you did not record show for the last 14 days.
+    <ul><li>Every recorded meeting shows a one-line summary without a click. “Show summary” opens the full summary in place (Acme is open).</li>
+    <li>Past meetings you didn't record are dimmed and smaller, so the summaries stand out.</li>
+    <li>The Odoo and Notion lists above it on today's page stay as they are (not drawn here).</li></ul>`,
+  grid: `<b>Week grid.</b> One column per weekday. Past summaries are reachable three ways:
+    <ul><li><b>Hover</b> over any meeting to preview who's in it and, if it was recorded, its summary and action items.</li>
+    <li><b>The right-hand panel</b> lists this week's summaries, newest first, when nothing is selected. ‹ › moves the grid and the panel to another week.</li>
+    <li><b>Click</b> a meeting to see its full details in the panel: everyone attending, Odoo/Notion, and the full summary. “← This week's summaries” goes back to the list.</li></ul>`,
+};
+const RENDER = { grid: renderGrid, list: renderList };
+function show(k) {
+  document.querySelectorAll(".switcher button").forEach((b) => b.classList.toggle("on", b.dataset.show === k));
+  document.getElementById("note").innerHTML = NOTES[k];
+  RENDER[k]();
+}
+document.querySelectorAll(".switcher button").forEach((b) => b.onclick = () => show(b.dataset.show));
+show(location.hash.slice(1) || "list");
+</script>
+</body>
+</html>
