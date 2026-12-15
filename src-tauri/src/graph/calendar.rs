@@ -344,13 +344,7 @@ mod tests {
 
     #[tokio::test]
     async fn collect_pages_single_page_without_cursor() {
-        let out = collect_pages(
-            10,
-            "X",
-            |_| async { Ok("{}".to_string()) },
-            next_field,
-        )
-        .await;
+        let out = collect_pages(10, "X", |_| async { Ok("{}".to_string()) }, next_field).await;
         assert_eq!(out, Ok(vec!["{}".to_string()]));
     }
 

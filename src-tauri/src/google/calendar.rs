@@ -556,12 +556,7 @@ mod tests {
     #[test]
     fn events_url_asks_for_single_events_and_never_the_description() {
         let url = events_url("2026-11-12T09:00:00Z", "2026-11-12T10:00:00Z", None);
-        for needle in [
-            "singleEvents=true",
-            "timeMin",
-            "timeMax",
-            "fields",
-        ] {
+        for needle in ["singleEvents=true", "timeMin", "timeMax", "fields"] {
             assert!(url.contains(needle), "{needle}");
         }
         assert!(!url.contains("description"));
@@ -597,7 +592,9 @@ mod tests {
     fn parse_events_reads_event_type() {
         let with = ONE_OFF.replacen('{', r#"{"eventType":"workingLocation","#, 1);
         assert_eq!(
-            parse_events(&body(&with)).unwrap().1[0].event_type.as_deref(),
+            parse_events(&body(&with)).unwrap().1[0]
+                .event_type
+                .as_deref(),
             Some("workingLocation")
         );
         assert_eq!(parse_events(&body(ONE_OFF)).unwrap().1[0].event_type, None);
