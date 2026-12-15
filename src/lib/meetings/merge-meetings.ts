@@ -277,6 +277,7 @@ function reuse(fields: ItemFields, prev: Map<string, MeetingItem>): MeetingItem 
 export function mergeMeetings(input: MergeInput, prev: readonly MeetingItem[]): MeetingItem[] {
   const { entries, byId } = calendarEntries(input);
   const consumed = new Set<CalendarEntry>();
+  const linkedLive = new Set<ItemFields>();
 
   // Rules 2 and 3. A snapshot whose conversation is gone is never read.
   const recordings = input.conversations.map((c) => {
@@ -292,8 +293,15 @@ export function mergeMeetings(input: MergeInput, prev: readonly MeetingItem[]): 
     if (entry !== undefined) consumed.add(entry);
     // The snapshot is the truth for what happened, even after the event moved or was deleted.
     const sourceLabel = entry?.sourceLabel ?? LETTER[provider];
-    return recordingItem(c, digest, snapshot, fromSnapshot(snapshot), sourceLabel, true);
+    const item = recordingItem(c, digest, snapshot, fromSnapshot(snapshot), sourceLabel, true);
+    if (entry !== undefined) linkedLive.add(item);
+    return item;
   });
+
+  // Rule 5 hides an event only behind a grid recording that did not link to a live
+  // event: one linked to its own event never hides a double-booked one, and a
+  // quick chat outside the grid never leaves a hole in it.
+  const hiders = recordings.filter((r) => r.inGrid && !linkedLive.has(r));
 
   // Rules 4 and 5. Every recording sits inside a 24 h span, so all-day items are never hidden.
   const calendar = entries
@@ -301,7 +309,7 @@ export function mergeMeetings(input: MergeInput, prev: readonly MeetingItem[]): 
     .filter(
       (entry) =>
         entry.event.isAllDay ||
-        !recordings.some((r) => insideEvent({ start: r.startMs, end: r.endMs }, entry.event))
+        !hiders.some((r) => insideEvent({ start: r.startMs, end: r.endMs }, entry.event))
     )
     .map((entry) => calendarItem(entry, input.now));
 

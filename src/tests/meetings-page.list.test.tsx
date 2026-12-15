@@ -586,6 +586,17 @@ describe("the List: recordings", () => {
     expect(await within(card("c1")!).findByText("Q1 review with Ann")).toBeInTheDocument();
     expect(within(card("c1")!).queryByText(NAMED_LINE)).toBeNull();
   });
+
+  it("a no-summary conversation during a meeting leaves the meeting's Not recorded row", async () => {
+    // c2 (Dec 13, 15:00-15:30) has no snapshot and no digest: a quick chat.
+    calendarReturns(google(ev("gv", "Vendor sync", at(13, 15), at(13, 16))));
+    await renderPage();
+
+    expect(await screen.findByText("Supplier onboarding")).toBeInTheDocument();
+    expect(card("c2")).not.toBeNull();
+    expect(calendarCard("g:gv")).not.toBeNull();
+    expect(within(calendarCard("g:gv")!).getByText("Not recorded")).toBeInTheDocument();
+  });
 });
 
 describe("the List: search", () => {

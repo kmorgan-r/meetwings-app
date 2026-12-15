@@ -296,24 +296,76 @@ describe("mergeMeetings (Europe/Amsterdam)", () => {
 
   describe("a recording hides its calendar twin", () => {
     const e = () => ev("e1", at(10), at(11));
+    /** Rule 5 hides only behind a recording in the grid: a linked one, or one with a summary. */
+    const summed = (...ids: string[]) => new Map(ids.map((id) => [id, digest()]));
 
-    it("an unlinked recording inside an event hides its Not recorded twin", () => {
+    it("an unlinked recording with a summary inside an event hides its Not recorded twin", () => {
       const items = mergeMeetings(
-        input({ conversations: [conv("c1", at(10, 5), at(10, 50))], google: range(e()) }),
+        input({
+          conversations: [conv("c1", at(10, 5), at(10, 50))],
+          digests: summed("c1"),
+          google: range(e()),
+        }),
         []
       );
       expect(keys(items)).toEqual(["c1"]);
     });
 
+    it("an unlinked conversation with no summary never hides the meeting it overlaps", () => {
+      const items = mergeMeetings(
+        input({ conversations: [conv("c1", at(10, 5), at(10, 50))], google: range(e()) }),
+        []
+      );
+      expect(keys(items)).toEqual(["c1", "g:e1"]);
+      expect(find(items, "c1").inGrid).toBe(false);
+      expect(find(items, "g:e1")).toMatchObject({ kind: "notRecorded", inGrid: true });
+    });
+
+    it("a linked recording never hides another event it overlaps", () => {
+      const a = ev("a", at(10), at(11));
+      const b = ev("b", at(10, 30), at(11, 30));
+      const items = mergeMeetings(
+        input({
+          conversations: [conv("c1", at(10), at(11))],
+          snapshots: new Map([["c1", snapFor(a)]]),
+          digests: summed("c1"),
+          google: range(a, b),
+        }),
+        []
+      );
+      expect(keys(items)).toEqual(["c1", "g:b"]);
+      expect(find(items, "g:b").kind).toBe("notRecorded");
+
+      const before = mergeMeetings(
+        input({
+          conversations: [conv("c1", at(10), at(10, 20))],
+          snapshots: new Map([["c1", snapFor(a)]]),
+          google: range(a, b),
+          now: at(10, 20),
+        }),
+        []
+      );
+      expect(keys(before)).toEqual(["c1", "g:b"]);
+      expect(find(before, "g:b").kind).toBe("upcoming");
+    });
+
     it("exactly half overlap hides", () => {
       const half = mergeMeetings(
-        input({ conversations: [conv("c1", at(10, 30), at(11, 30))], google: range(e()) }),
+        input({
+          conversations: [conv("c1", at(10, 30), at(11, 30))],
+          digests: summed("c1"),
+          google: range(e()),
+        }),
         []
       );
       expect(keys(half)).toEqual(["c1"]);
 
       const less = mergeMeetings(
-        input({ conversations: [conv("c1", at(10, 31), at(11, 31))], google: range(e()) }),
+        input({
+          conversations: [conv("c1", at(10, 31), at(11, 31))],
+          digests: summed("c1"),
+          google: range(e()),
+        }),
         []
       );
       expect(keys(less)).toEqual(["c1", "g:e1"]);
@@ -321,7 +373,11 @@ describe("mergeMeetings (Europe/Amsterdam)", () => {
 
     it("an empty span hides nothing", () => {
       const items = mergeMeetings(
-        input({ conversations: [conv("c1", at(10, 30), at(10, 30))], google: range(e()) }),
+        input({
+          conversations: [conv("c1", at(10, 30), at(10, 30))],
+          digests: summed("c1"),
+          google: range(e()),
+        }),
         []
       );
       expect(keys(items)).toEqual(["c1", "g:e1"]);
@@ -340,7 +396,7 @@ describe("mergeMeetings (Europe/Amsterdam)", () => {
       expect(items[0]).toMatchObject({ startMs: at(10), endMs: at(11), sourceLabel: "G" });
     });
 
-    it("an in-progress unlinked recording hides the Now Upcoming twin", () => {
+    it("an in-progress unlinked recording with no summary yet keeps the Now Upcoming item", () => {
       const now = at(10, 20);
       const alone = mergeMeetings(input({ google: range(e()), now }), []);
       expect(alone[0]).toMatchObject({ key: "g:e1", kind: "upcoming" });
@@ -349,7 +405,8 @@ describe("mergeMeetings (Europe/Amsterdam)", () => {
         input({ conversations: [conv("c1", at(10, 2), at(10, 20))], google: range(e()), now }),
         []
       );
-      expect(keys(items)).toEqual(["c1"]);
+      expect(keys(items)).toEqual(["c1", "g:e1"]);
+      expect(find(items, "g:e1").kind).toBe("upcoming");
     });
 
     it("a recording never hides an all-day event", () => {
@@ -358,7 +415,11 @@ describe("mergeMeetings (Europe/Amsterdam)", () => {
         participants: [{ address: ME, name: "Me", type: "required", isOrganizer: true }],
       });
       const items = mergeMeetings(
-        input({ conversations: [conv("c1", at(10), at(11))], google: range(allDay) }),
+        input({
+          conversations: [conv("c1", at(10), at(11))],
+          digests: summed("c1"),
+          google: range(allDay),
+        }),
         []
       );
       expect(keys(items)).toEqual(["c1", "g:ad"]);

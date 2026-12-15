@@ -398,6 +398,15 @@ describe("the grid: blocks", () => {
     expect(document.querySelector('[data-conversation-id="c3"]')).not.toBeNull();
   });
 
+  it("a no-summary chat during a meeting leaves the meeting's block in the grid", async () => {
+    // c3 (Dec 15, 09:00-09:05) has no event and no summary.
+    calendarReturns(google(...EVENTS(), ev("gc", "Client call", at(15, 9), at(15, 10))));
+    await renderCalendar();
+
+    expect(block("c3")).toBeNull();
+    expect(block("g:gc")).toHaveAttribute("data-state", "missed");
+  });
+
   it("search dims non-matching blocks", async () => {
     await renderCalendar();
     for (const k of ["c1", "c2", "g:gm", "g:gs", "g:gb"]) expect(block(k)).not.toHaveClass("opacity-30");
