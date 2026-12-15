@@ -346,6 +346,19 @@ describe("the List: calendars and their errors", () => {
     expect(screen.queryByText(/Could not read your/)).toBeNull();
   });
 
+  it("a Google config with no connection shows no error line and the plain list", async () => {
+    useRealCalendar();
+    fetchGoogleMeetingsBetween.mockResolvedValue({ kind: "error", code: "GOOGLE_NOT_CONNECTED", config: "complete" });
+    await renderPage();
+
+    expect(await screen.findByText("Quarterly review")).toBeInTheDocument();
+    expect(screen.getByText("Supplier onboarding")).toBeInTheDocument();
+    await waitFor(() => expect(fetchGoogleMeetingsBetween).toHaveBeenCalled());
+    await flush();
+    expect(screen.queryByText(/Could not read your/)).toBeNull();
+    expect(upcoming()).toBeNull();
+  });
+
   it("shows the error line naming Google and still shows recordings", async () => {
     calendarReturns({ google: { kind: "error", code: "GOOGLE_NETWORK", last: null }, outlook: { kind: "absent" } });
     await renderPage();

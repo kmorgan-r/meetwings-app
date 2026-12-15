@@ -52,6 +52,12 @@ interface RangeSnapshot extends CalendarRanges {
 }
 
 const LOADING = { kind: "loading" } as const;
+const ABSENT = { kind: "absent" } as const;
+/**
+ * Set up but signed out (Disconnect keeps the config; a teammate may never sign
+ * in): no calendar, not a failed read. Capture-time reads keep their own handling.
+ */
+const NOT_CONNECTED = new Set<string>(["GOOGLE_NOT_CONNECTED", "GRAPH_NOT_CONNECTED"]);
 
 const google: ProviderStore<GoogleErrorCode> = {
   read: fetchGoogleMeetingsBetween,
@@ -122,8 +128,9 @@ function refresh<C extends string>(store: ProviderStore<C>, startMs: number, end
   const token = {};
   store.inflight.set(key, token);
   const gen = store.gen;
-  void store.read(startMs, endMs).then((result) => {
+  void store.read(startMs, endMs).then((read) => {
     if (store.inflight.get(key) === token) store.inflight.delete(key);
+    const result = read.kind === "error" && NOT_CONNECTED.has(read.code) ? ABSENT : read;
     if (store.gen !== gen) return;
     const prev = store.entries.get(key);
     const kept = prev ? rangeEvents(prev) : null;

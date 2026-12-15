@@ -433,6 +433,16 @@ describe("useCalendarRange", () => {
     expect(h.result.current.outlook).toEqual(ok("a"));
   });
 
+  it("a calendar that is set up but not connected reads as absent, not as an error", async () => {
+    const h = setup(A);
+    await settle(() => {
+      reads.google[0](googleError("GOOGLE_NOT_CONNECTED"));
+      reads.outlook[0](graphError("GRAPH_NOT_CONNECTED"));
+    });
+    expect(h.result.current.google).toEqual({ kind: "absent" });
+    expect(h.result.current.outlook).toEqual({ kind: "absent" });
+  });
+
   it("a failed refresh keeps the last good events", async () => {
     const h = setup(A);
     await settle(() => {
