@@ -131,9 +131,12 @@ See the mockup's "Week grid" tab.
   `isMeetingEvent` in `src/lib/calendar/current-meeting.ts`. Google
   working-location and out-of-office entries are hidden too, so they do not
   fill the all-day row. This may need `eventType` added to `EVENT_FIELDS`; the
-  builder decides how. Outlook gets the same treatment: add `showAs` to the
-  Graph `$select` (`src-tauri/src/graph/calendar.rs:253`) and hide events whose
-  `showAs` is `oof` or `workingElsewhere`.
+  builder decides how. Outlook gets the same treatment for the all-day row
+  only: add `showAs` to the Graph `$select`
+  (`src-tauri/src/graph/calendar.rs:253`) and hide **all-day** events whose
+  `showAs` is `oof` or `workingElsewhere`. Graph `showAs` is a free/busy flag
+  that a real timed meeting can carry, so timed events are never hidden by it
+  (timed solo entries are already hidden by the 2-participant rule).
 - **No calendar connected:** both views show recordings only. The List looks like
   today's list plus the one-line summaries. The grid places recordings at their
   recorded times.
@@ -323,12 +326,17 @@ In `useGoogleMeetingCapture`. Renaming the hook is optional; keep the diff small
     `readSeq` and re-reads only when `arm` is set (`:114-117`). For an
     Outlook-only user `arm` is null, so the in-flight read would be dropped with
     no re-read and no snapshot. Keep the in-flight capture's `{ at, rec, gen }`
-    in a ref until its read finishes, and have the connection listener re-read
-    for it as well as for `arm`.
+    in a ref until its read finishes. The connection listener re-reads **once**:
+    for the in-flight capture when there is one, otherwise for `arm`. Every
+    read does `++readSeq` at its start (`useGoogleMeetingCapture.ts:151`), so
+    two re-reads would drop each other, and an `arm` from an older capture must
+    never decide the current conversation's snapshot.
 - **Outlook capture failures are not retried.** An Outlook `error` or
-  `timeout` at capture logs through `detectionLog` and saves nothing. There is
-  no amber warning and no `arm` re-read for Outlook. G4 is therefore best effort
-  on a transient Graph failure; this is an accepted limit.
+  `timeout` at capture logs through `detectionLog`. When Google also has no
+  usable pick, the capture read writes `delete`, as today (step 3 above). Only
+  the reconnect re-read writes nothing on an Outlook failure. There is no amber
+  warning and no `arm` re-read for Outlook. G4 is therefore best effort on a
+  transient Graph failure; this is an accepted limit.
 - **Unchanged:**
   - the Google read still happens first;
   - the Google snapshot is still flushed before the Outlook await when Google has
@@ -390,6 +398,14 @@ In `useGoogleMeetingCapture`. Renaming the hook is optional; keep the diff small
   `CONVERSATION_RENAMED_KEY` to `useHistory`** that patches the title exactly as
   its `conversation-title-updated` handler does. The dashboard's focus refresh
   (section 4) is the backstop.
+- **Both announce payloads carry `titleSource`.** `applyCalendarTitle`
+  announces `{ id, title, titleSource: 'calendar' }`, and `commitRename` (and
+  the other manual rename path in `View.tsx`) announces `titleSource: 'manual'`.
+  `useHistory`'s window-event and `storage` handlers patch `titleSource` along
+  with `title` when it is present (today they copy only `title`,
+  `src/hooks/useHistory.ts:84-92`). Without this, a manual rename of a
+  calendar-named row keeps showing "Named from the calendar event" until the
+  next full refresh (section 5).
 - **Race.** The snapshot can be saved before the conversation row exists. The
   title must land whichever of the two happens second:
   - after a snapshot save, call `applyCalendarTitle`;
@@ -407,7 +423,8 @@ In `useGoogleMeetingCapture`. Renaming the hook is optional; keep the diff small
 ### 3. Reading a date range from both calendars
 
 - **Rust.** Both calendar reads must return complete results for a range of up
-  to ~5 weeks (the List's range with "Show more upcoming" used 3 times):
+  to ~6 weeks (43 days: the List's range with "Show more upcoming" used 3
+  times):
   - Google: add `nextPageToken` to `fields` and follow it;
   - Graph: follow `@odata.nextLink`;
   - raise the page size where the API allows;
@@ -437,7 +454,9 @@ In `useGoogleMeetingCapture`. Renaming the hook is optional; keep the diff small
 - **TS.** Add `fetchGoogleMeetingsBetween(startMs, endMs)`, mirroring the Graph
   `fetchMeetingsBetween`. Neither may reject.
 - **New hook `useCalendarRange(startMs, endMs)`.** It returns, per provider,
-  `{ events, ownAddress } | absent | error`. It reads both providers in
+  `{ events, ownAddress } | absent | { error, last? }`, where `last` holds the
+  last good `{ events, ownAddress }` for that range, if any (see "A failed
+  refresh keeps what was showing" below). It reads both providers in
   parallel. It caches per provider and range in a module-level map, so the
   hidden-but-mounted page and ‹ › back to a seen week are instant. It refreshes:
   - on mount;
@@ -472,7 +491,8 @@ In `useGoogleMeetingCapture`. Renaming the hook is optional; keep the diff small
   key is stable across renders, mounts and focus. They are recomputed only on a
   week change, "Show more upcoming", or a day change.
   - List: start of today − 14 days to start of tomorrow + 7 days. "Show more
-    upcoming" extends the end by 7 days, at most 3 times (5 weeks in all).
+    upcoming" extends the end by 7 days, at most 3 times (about 4 weeks ahead
+    and 6 weeks, 43 days, in all).
   - Grid: the visible week, Monday 00:00 to Monday 00:00, local time.
 
 ### 4. Page data: one merged model, built from batched reads
@@ -501,9 +521,17 @@ In `useGoogleMeetingCapture`. Renaming the hook is optional; keep the diff small
   and conversations did not, a meeting recorded while the dashboard was hidden
   would have a snapshot but no row, and the merge would call it "Not recorded".
   So the page refreshes all three together: on mount and on dashboard window
-  focus it calls `conversations.refreshConversations()` and both batched reads,
-  with one sequence token, so the merge never sees a snapshot newer than its
-  conversation list. A stale refresh (an older token) is discarded.
+  focus it re-reads conversations and both batched reads, with one sequence
+  token, so the merge never sees a snapshot newer than its conversation list. A
+  stale refresh (an older token) is discarded.
+  - Today's `refreshConversations` cannot serve this as is: it returns nothing
+    the page can sequence, and on failure it sets `[]`
+    (`src/hooks/useHistory.ts:62-73`), so calling it on every focus would let
+    one failed re-read blank recordings that were showing.
+  - So `useHistory` gains a refresh that returns a promise and **keeps the
+    previous list when a re-read fails** (only a failed first load shows `[]`,
+    as today). The page commits the new snapshot and digest maps only after
+    that refresh settles, under the same token.
 - **A pure merge function** (unit-tested) builds `MeetingItem`s from:
   - conversations (`useHistory`);
   - snapshots;
@@ -689,7 +717,14 @@ anything that depends on local time runs with a fixed `TZ`.
     capped; a throwing database returns `false`;
   - the announce: both channels fire (window event, and the
     `CONVERSATION_RENAMED_KEY` write with a changing nonce) only when a row
-    changed; `useHistory` patches a title from the `storage` event;
+    changed; `useHistory` patches a title and `titleSource` from the `storage`
+    event; a manual rename of a calendar-named row hides the "Named from the
+    calendar event" line at once;
+  - `useHistory`'s new refresh keeps the previous list when a re-read fails;
+  - the capture read with Google no-pick and Outlook `error`/`timeout` writes
+    `delete`; the reconnect re-read in the same case writes nothing; a Google
+    connect with both an in-flight capture and an older `arm` re-reads once,
+    for the in-flight capture;
   - the title-race ordering, both orders, and a manual rename landing between
     snapshot save and first INSERT winning in both orders;
   - `useCalendarRange`, with deferred promises: out-of-order range changes
@@ -709,7 +744,8 @@ anything that depends on local time runs with a fixed `TZ`.
     including empty spans and exactly-half overlap; Upcoming vs Not recorded
     by end time, including an event in progress; the 14-day and 7-day
     boundaries; all-day events; Google working-location / out-of-office and
-    Outlook `oof` / `workingElsewhere` hidden; cancelled, declined and solo
+    all-day Outlook `oof` / `workingElsewhere` hidden, while a timed Outlook
+    meeting with `showAs` `oof` still shows; cancelled, declined and solo
     events hidden; an unlinked conversation with no summary excluded from the
     grid but kept in the List; "from transcript" participants; no calendar
     connected; a calendar read error; structural reuse keeping item identity
@@ -813,11 +849,12 @@ the code). They are also my calls:
 These came from the spec review (three reviewers checked this doc against the
 code). They are also my calls:
 
-17. Outlook out-of-office and working-elsewhere entries are hidden too, the
-    same as Google's.
+17. Outlook all-day out-of-office and working-elsewhere entries are hidden too,
+    the same as Google's. Timed Outlook meetings are never hidden by their
+    free/busy status.
 18. A calendar read that hits the page cap or fails on a later page shows the
     error line instead of a partial list.
-19. "Show more upcoming" works at most 3 times (5 weeks ahead in all).
+19. "Show more upcoming" works at most 3 times (about 4 weeks ahead in all).
 20. A meeting happening now that is not being recorded stays in Upcoming with
     a "Now" pill; it becomes "Not recorded" only after it ends.
 21. An Outlook read that fails or times out at capture saves nothing and is not
