@@ -587,7 +587,7 @@ describe("renaming a conversation from the list", () => {
       expect(found).toBeDefined();
       return found!;
     });
-    expect(titleEvent.detail).toEqual({ id: "c1", title: "New name" });
+    expect(titleEvent.detail).toEqual({ id: "c1", title: "New name", titleSource: "manual" });
 
     const renamedCall = await waitFor(() => {
       const found = setItemSpy.mock.calls.find(([key]) => key === CONVERSATION_RENAMED_KEY);
@@ -777,7 +777,7 @@ describe("renaming a conversation from the queue strip", () => {
       expect(found).toBeDefined();
       return found!;
     });
-    expect(titleEvent.detail).toEqual({ id: "c1", title: "Renamed from the strip" });
+    expect(titleEvent.detail).toEqual({ id: "c1", title: "Renamed from the strip", titleSource: "manual" });
 
     const renamedCall = await waitFor(() => {
       const found = setItemSpy.mock.calls.find(([key]) => key === CONVERSATION_RENAMED_KEY);
@@ -1016,7 +1016,7 @@ describe("renaming a conversation from the header", () => {
       expect(found).toBeDefined();
       return found!;
     });
-    expect(titleEvent.detail).toEqual({ id: "c1", title: "New header title" });
+    expect(titleEvent.detail).toEqual({ id: "c1", title: "New header title", titleSource: "manual" });
 
     const renamedCall = await waitFor(() => {
       const found = setItemSpy.mock.calls.find(([key]) => key === CONVERSATION_RENAMED_KEY);

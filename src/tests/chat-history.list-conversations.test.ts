@@ -64,9 +64,20 @@ describe("listConversations", () => {
     for (let n = 0; n < 3; n++) addMessage("new", n);
 
     expect(await listConversations()).toEqual([
-      { id: "new", title: "Title new", createdAt: 1_999, updatedAt: 2_000, messageCount: 3 },
-      { id: "old", title: "Title old", createdAt: 999, updatedAt: 1_000, messageCount: 0 },
+      { id: "new", title: "Title new", createdAt: 1_999, updatedAt: 2_000, messageCount: 3, titleSource: "auto" },
+      { id: "old", title: "Title old", createdAt: 999, updatedAt: 1_000, messageCount: 0, titleSource: "auto" },
     ]);
+  });
+
+  it("returns titleSource", async () => {
+    for (const [id, source] of [["a", "auto"], ["m", "manual"], ["c", "calendar"]]) {
+      addConversation(id, 1_000);
+      db.run("UPDATE conversations SET title_source = ? WHERE id = ?", [source, id]);
+    }
+    const bySource = Object.fromEntries(
+      (await listConversations()).map((c) => [c.id, c.titleSource])
+    );
+    expect(bySource).toEqual({ a: "auto", m: "manual", c: "calendar" });
   });
 
   // The leak: the dashboard list used to pull every message ever saved,

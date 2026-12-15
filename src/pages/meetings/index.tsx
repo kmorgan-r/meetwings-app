@@ -14,8 +14,7 @@ import { useNotionQueue } from "@/hooks/useNotionQueue";
 import { PageLayout } from "@/layouts";
 import { isNoContactChosen, resolveBadge, resolveBadgeRow } from "@/lib/odoo/meeting-log";
 import { renameConversationManually } from "@/lib/database/chat-history.action";
-import { CONVERSATION_RENAMED_KEY } from "@/lib/chat-constants";
-import { safeLocalStorage } from "@/lib/storage/helper";
+import { announceConversationTitle } from "@/lib/conversation-title-announce";
 import type { ConversationBadgeRow } from "@/types";
 import { AssignDialog } from "./components/AssignDialog";
 import { ConversationList } from "./components/ConversationList";
@@ -195,21 +194,7 @@ export default function Meetings() {
     }
     if (!renamed) return false;
 
-    // BOTH channels. The in-window CustomEvent is for this webview -
-    // useHistory's own listener patches `conversations` from it. The
-    // localStorage key is for the overlay webview, which a window event
-    // cannot reach at all. The timestamp is a nonce: the `storage` event does
-    // not fire on a byte-identical write, so renaming to the same title twice
-    // would otherwise never reach the overlay the second time.
-    window.dispatchEvent(
-      new CustomEvent("conversation-title-updated", {
-        detail: { id, title: trimmed },
-      })
-    );
-    safeLocalStorage.setItem(
-      CONVERSATION_RENAMED_KEY,
-      JSON.stringify({ id, title: trimmed, timestamp: Date.now() })
-    );
+    announceConversationTitle({ id, title: trimmed, titleSource: "manual" });
     return true;
   }, []);
 

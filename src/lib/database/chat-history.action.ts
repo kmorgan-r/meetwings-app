@@ -1,6 +1,9 @@
 import { getDatabase } from "./config";
-import { ChatConversation, ConversationListItem } from "@/types";
+import { ChatConversation, ConversationListItem, TitleSource } from "@/types";
 import { safeLocalStorage } from "@/lib";
+import { MAX_SUBJECT } from "@/lib/calendar/calendar-snapshot";
+import { announceConversationTitle } from "@/lib/conversation-title-announce";
+import { getCalendarSnapshot } from "./calendar-snapshot.action";
 
 // Legacy localStorage key for migration purposes
 const LEGACY_CHAT_HISTORY_KEY = "chat_history";
@@ -182,8 +185,6 @@ export async function createConversation(
         ]
       );
     }
-
-    return conversation;
   } catch (error) {
     console.error("Failed to create conversation:", error);
     // Rollback: delete conversation if message insertion failed
@@ -194,6 +195,17 @@ export async function createConversation(
     }
     throw error;
   }
+
+  // Outside the rollback scope: a snapshot saved before this INSERT names the
+  // row, but failing to read it must never undo the recording.
+  try {
+    const snapshot = await getCalendarSnapshot(conversation.id);
+    if (snapshot) await applyCalendarTitle(conversation.id, snapshot.subject);
+  } catch (error) {
+    console.error("Failed to adopt calendar title:", error);
+  }
+
+  return conversation;
 }
 
 /**
@@ -258,8 +270,9 @@ export async function listConversations(): Promise<ConversationListItem[]> {
   const db = await getDatabase();
 
   try {
-    const rows = await db.select<(DbConversation & { message_count: number })[]>(
+    const rows = await db.select<(DbConversation & { message_count: number; title_source: TitleSource })[]>(
       `SELECT c.id, c.title, c.created_at, c.updated_at,
+              c.title_source,
               (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count
        FROM conversations c
        ORDER BY c.updated_at DESC`
@@ -271,6 +284,7 @@ export async function listConversations(): Promise<ConversationListItem[]> {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       messageCount: row.message_count,
+      titleSource: row.title_source,
     }));
   } catch (error) {
     console.error("Failed to list conversations:", error);
@@ -685,6 +699,32 @@ export async function applySummaryTitleToConversation(
       `Failed to adopt summary title for conversation ${conversationId}:`,
       error
     );
+    return false;
+  }
+}
+
+/**
+ * Names a conversation after its calendar event. Replaces an automatic or an
+ * earlier calendar title, never a manual one. Never throws.
+ */
+export async function applyCalendarTitle(
+  conversationId: string,
+  subject: string | null
+): Promise<boolean> {
+  const title = subject?.trim().slice(0, MAX_SUBJECT);
+  if (!title) return false;
+
+  try {
+    const db = await getDatabase();
+    const result = await db.execute(
+      "UPDATE conversations SET title = ?, title_source = 'calendar' WHERE id = ? AND title_source IN ('auto', 'calendar')",
+      [title, conversationId]
+    );
+    if (result.rowsAffected === 0) return false;
+    announceConversationTitle({ id: conversationId, title, titleSource: "calendar" });
+    return true;
+  } catch (error) {
+    console.error(`Failed to apply calendar title for ${conversationId}:`, error);
     return false;
   }
 }

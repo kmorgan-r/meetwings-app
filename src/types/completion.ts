@@ -68,8 +68,11 @@ export interface ChatConversation {
 }
 
 /** A conversation as the history list shows it: how many messages, not the messages. */
+export type TitleSource = "auto" | "manual" | "calendar";
+
 export interface ConversationListItem extends Omit<ChatConversation, "messages"> {
   messageCount: number;
+  titleSource?: TitleSource;
 }
 
 export interface CompletionState {
