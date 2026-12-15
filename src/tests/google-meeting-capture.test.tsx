@@ -5,7 +5,15 @@ const fetchCurrentGoogleMeetings = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/calendar/fetch-google-meetings", () => ({ fetchCurrentGoogleMeetings }));
 
 const fetchCurrentMeetings = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/calendar/fetch-current-meetings", () => ({ fetchCurrentMeetings }));
+const fetchMeetingsBetween = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/calendar/fetch-current-meetings", () => ({
+  fetchCurrentMeetings,
+  fetchMeetingsBetween,
+  QUERY_WINDOW_MS: 15 * 60_000,
+}));
+
+const applyCalendarTitle = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/database/chat-history.action", () => ({ applyCalendarTitle }));
 
 const saveCalendarSnapshot = vi.hoisted(() => vi.fn());
 const deleteCalendarSnapshot = vi.hoisted(() => vi.fn());
@@ -136,6 +144,11 @@ beforeEach(() => {
   deleteCalendarSnapshot.mockResolvedValue(undefined);
   fetchCurrentGoogleMeetings.mockReset();
   fetchCurrentMeetings.mockReset();
+  fetchCurrentMeetings.mockResolvedValue({ kind: "absent" });
+  fetchMeetingsBetween.mockReset();
+  fetchMeetingsBetween.mockResolvedValue({ kind: "absent" });
+  applyCalendarTitle.mockReset();
+  applyCalendarTitle.mockResolvedValue(true);
   autoTick.mockReset();
   autoUntick.mockReset();
   handTouchesRef.current = 0;
@@ -256,9 +269,9 @@ describe("useGoogleMeetingCapture", () => {
     expect(savedKeys()).toEqual(["A"]);
   });
 
-  it("drops an in-flight read when the Google connection changes", async () => {
+  it("drops an in-flight read when the Google connection changes and re-reads it once", async () => {
     const d = deferred<unknown>();
-    fetchCurrentGoogleMeetings.mockReturnValueOnce(d.promise);
+    fetchCurrentGoogleMeetings.mockReturnValueOnce(d.promise).mockResolvedValueOnce(one("B"));
     setup("c1");
     await settle();
     await dispatch();
@@ -269,7 +282,11 @@ describe("useGoogleMeetingCapture", () => {
       d.resolve(one("A"));
     });
     await settle();
-    expect(saveCalendarSnapshot).not.toHaveBeenCalled();
+    expect(fetchCurrentGoogleMeetings).toHaveBeenCalledTimes(2);
+    expect(fetchCurrentGoogleMeetings.mock.calls[1][0]).toBe(
+      fetchCurrentGoogleMeetings.mock.calls[0][0]
+    );
+    expect(savedKeys()).toEqual(["B"]);
     expect(deleteCalendarSnapshot).not.toHaveBeenCalled();
   });
 
@@ -349,7 +366,7 @@ describe("useGoogleMeetingCapture", () => {
     expect(saveCalendarSnapshot).not.toHaveBeenCalled();
   });
 
-  it("several and absent store nothing", async () => {
+  it("several saves the slot pick and absent deletes", async () => {
     setup("c1");
     fetchCurrentGoogleMeetings.mockResolvedValueOnce(several);
     await dispatch();
@@ -357,8 +374,9 @@ describe("useGoogleMeetingCapture", () => {
     fetchCurrentGoogleMeetings.mockResolvedValueOnce({ kind: "absent" });
     await dispatch();
     await settle();
-    expect(saveCalendarSnapshot).not.toHaveBeenCalled();
-    expect(deleteCalendarSnapshot).toHaveBeenCalledTimes(2);
+    // S1 and S2 start together; the tie goes to the last id.
+    expect(savedKeys()).toEqual(["S2"]);
+    expect(deleteCalendarSnapshot).toHaveBeenCalledTimes(1);
     expect(deleteCalendarSnapshot).toHaveBeenCalledWith("c1");
   });
 });
@@ -499,12 +517,12 @@ describe("useGoogleMeetingCapture check 1 (Notion tick)", () => {
     expect(autoTick).toHaveBeenCalledTimes(1);
   });
 
-  it("tickEnabled false makes no Outlook read and never ticks", async () => {
+  it("tickEnabled false still reads Outlook for the snapshot and never ticks", async () => {
     fetchCurrentGoogleMeetings.mockResolvedValue(one("A"));
     setup("c1", false);
     await dispatch();
     await settle();
-    expect(fetchCurrentMeetings).not.toHaveBeenCalled();
+    expect(fetchCurrentMeetings).toHaveBeenCalledTimes(1);
     expect(autoTick).not.toHaveBeenCalled();
     expect(autoUntick).not.toHaveBeenCalled();
     expect(savedKeys()).toEqual(["A"]);
@@ -944,5 +962,284 @@ describe("useGoogleMeetingCapture detection logging", () => {
     });
     await settle();
     expect(googleReadLines().length).toBe(1);
+  });
+});
+
+describe("useGoogleMeetingCapture Outlook snapshot", () => {
+  const outlookError = { kind: "error" as const, code: "GRAPH_NETWORK" };
+
+  const savedSources = () => saveCalendarSnapshot.mock.calls.map((c) => c[1].source);
+
+  it("Outlook-only capture saves an outlook snapshot and applies its title", async () => {
+    fetchCurrentGoogleMeetings.mockResolvedValue({ kind: "absent" });
+    fetchCurrentMeetings.mockResolvedValue(one("O"));
+    setup("c1");
+    await dispatch();
+    await settle();
+    expect(saveCalendarSnapshot).toHaveBeenCalledTimes(1);
+    expect(saveCalendarSnapshot.mock.calls[0][0]).toBe("c1");
+    expect(savedKeys()).toEqual(["O"]);
+    expect(savedSources()).toEqual(["outlook"]);
+    expect(applyCalendarTitle).toHaveBeenCalledTimes(1);
+    expect(applyCalendarTitle).toHaveBeenCalledWith("c1", "Meeting O");
+    expect(applyCalendarTitle.mock.invocationCallOrder[0]).toBeGreaterThan(
+      saveCalendarSnapshot.mock.invocationCallOrder[0]
+    );
+    expect(deleteCalendarSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("odooTargetsCleared during the Outlook wait still saves the snapshot", async () => {
+    const o = deferred<unknown>();
+    fetchCurrentGoogleMeetings.mockResolvedValue(none);
+    fetchCurrentMeetings.mockReturnValueOnce(o.promise);
+    setup("c1");
+    await dispatch();
+    await settle();
+    expect(saveCalendarSnapshot).not.toHaveBeenCalled();
+    expect(deleteCalendarSnapshot).not.toHaveBeenCalled();
+    await dispatch("odooTargetsCleared");
+    await act(async () => {
+      o.resolve(one("O"));
+    });
+    await settle();
+    expect(savedKeys()).toEqual(["O"]);
+    expect(applyCalendarTitle).toHaveBeenCalledWith("c1", "Meeting O");
+  });
+
+  it("conversationLoaded during the Outlook wait writes and renames nothing", async () => {
+    const o = deferred<unknown>();
+    fetchCurrentGoogleMeetings.mockResolvedValue(none);
+    fetchCurrentMeetings.mockReturnValueOnce(o.promise);
+    const view = setup("c1");
+    await dispatch();
+    await settle();
+    await dispatch("conversationLoaded");
+    view.rerender({ id: "c2" });
+    await act(async () => {
+      o.resolve(one("O"));
+    });
+    await settle();
+    expect(saveCalendarSnapshot).not.toHaveBeenCalled();
+    expect(deleteCalendarSnapshot).not.toHaveBeenCalled();
+    expect(applyCalendarTitle).not.toHaveBeenCalled();
+  });
+
+  it("a Google connect during an Outlook-only read re-reads once", async () => {
+    const o = deferred<unknown>();
+    fetchCurrentGoogleMeetings.mockResolvedValueOnce({ kind: "absent" }).mockResolvedValueOnce(none);
+    fetchCurrentMeetings.mockReturnValueOnce(o.promise);
+    fetchMeetingsBetween.mockResolvedValue(one("O"));
+    setup("c1");
+    await settle();
+    await dispatch();
+    await settle();
+    await connectionChanged();
+    await settle();
+    const at = fetchCurrentGoogleMeetings.mock.calls[0][0] as number;
+    expect(fetchCurrentGoogleMeetings).toHaveBeenCalledTimes(2);
+    expect(fetchCurrentGoogleMeetings.mock.calls[1][0]).toBe(at);
+    expect(fetchMeetingsBetween).toHaveBeenCalledTimes(1);
+    expect(fetchMeetingsBetween).toHaveBeenCalledWith(at - 15 * MIN, at + 15 * MIN);
+    // The dropped capture read's late Outlook result decides nothing.
+    await act(async () => {
+      o.resolve(one("LATE"));
+    });
+    await settle();
+    expect(savedKeys()).toEqual(["O"]);
+    expect(deleteCalendarSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("a Google connect with an in-flight capture and an older arm re-reads only the in-flight capture", async () => {
+    vi.useFakeTimers();
+    const g2 = deferred<unknown>();
+    fetchCurrentGoogleMeetings
+      .mockResolvedValueOnce(failure("GOOGLE_AUTH_EXPIRED"))
+      .mockReturnValueOnce(g2.promise)
+      .mockResolvedValueOnce(one("A"));
+    setup("c1");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("meetingCaptureStarted"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const armedAt = fetchCurrentGoogleMeetings.mock.calls[0][0] as number;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * MIN);
+    });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("meetingCaptureStarted"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const inflightAt = fetchCurrentGoogleMeetings.mock.calls[1][0] as number;
+    expect(inflightAt).not.toBe(armedAt);
+    await act(async () => {
+      for (const fn of listeners.get(GOOGLE_CONNECTION_CHANGED_EVENT) ?? []) fn({});
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fetchCurrentGoogleMeetings).toHaveBeenCalledTimes(3);
+    expect(fetchCurrentGoogleMeetings.mock.calls[2][0]).toBe(inflightAt);
+    expect(fetchMeetingsBetween).toHaveBeenCalledTimes(1);
+    expect(fetchMeetingsBetween).toHaveBeenCalledWith(inflightAt - 15 * MIN, inflightAt + 15 * MIN);
+  });
+
+  it("the reconnect keeps the Outlook snapshot when Google re-reads with no pick and Outlook errors", async () => {
+    fetchCurrentGoogleMeetings
+      .mockResolvedValueOnce(failure("GOOGLE_AUTH_EXPIRED"))
+      .mockResolvedValueOnce(none);
+    fetchCurrentMeetings.mockResolvedValue(one("O"));
+    fetchMeetingsBetween.mockResolvedValue(outlookError);
+    setup("c1");
+    await settle();
+    await dispatch();
+    await settle();
+    expect(savedKeys()).toEqual(["O"]);
+    await connectionChanged();
+    await settle();
+    expect(fetchCurrentGoogleMeetings).toHaveBeenCalledTimes(2);
+    expect(fetchMeetingsBetween).toHaveBeenCalledTimes(1);
+    expect(savedKeys()).toEqual(["O"]);
+    expect(deleteCalendarSnapshot).not.toHaveBeenCalled();
+    expect(applyCalendarTitle).toHaveBeenCalledTimes(1);
+  });
+
+  it("a Google reconnect replaces an Outlook snapshot and the title follows", async () => {
+    fetchCurrentGoogleMeetings
+      .mockResolvedValueOnce(failure("GOOGLE_AUTH_EXPIRED"))
+      .mockResolvedValueOnce(one("A"));
+    fetchCurrentMeetings.mockResolvedValue(one("O"));
+    fetchMeetingsBetween.mockResolvedValue(one("O"));
+    setup("c1");
+    await settle();
+    await dispatch();
+    await settle();
+    await connectionChanged();
+    await settle();
+    expect(savedKeys()).toEqual(["O", "A"]);
+    expect(savedSources()).toEqual(["outlook", "google"]);
+    expect(applyCalendarTitle.mock.calls).toEqual([
+      ["c1", "Meeting O"],
+      ["c1", "Meeting A"],
+    ]);
+    expect(deleteCalendarSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("Google none and a hung Outlook write nothing until the timeout, then delete", async () => {
+    vi.useFakeTimers();
+    fetchCurrentGoogleMeetings.mockResolvedValue(none);
+    fetchCurrentMeetings.mockReturnValue(new Promise(() => {}));
+    setup("c1");
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("meetingCaptureStarted"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(OUTLOOK_CHECK_TIMEOUT_MS - 1);
+    });
+    expect(saveCalendarSnapshot).not.toHaveBeenCalled();
+    expect(deleteCalendarSnapshot).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(deleteCalendarSnapshot).toHaveBeenCalledTimes(1);
+    expect(deleteCalendarSnapshot).toHaveBeenCalledWith("c1");
+    expect(saveCalendarSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("a newer capture during the Outlook wait drops the older snapshot decision", async () => {
+    const o1 = deferred<unknown>();
+    fetchCurrentGoogleMeetings.mockResolvedValue(none);
+    fetchCurrentMeetings.mockReturnValueOnce(o1.promise).mockResolvedValueOnce(one("B"));
+    setup("c1");
+    await dispatch();
+    await settle();
+    await dispatch();
+    await settle();
+    expect(savedKeys()).toEqual(["B"]);
+    await act(async () => {
+      o1.resolve(one("A"));
+    });
+    await settle();
+    expect(savedKeys()).toEqual(["B"]);
+    expect(deleteCalendarSnapshot).not.toHaveBeenCalled();
+    expect(applyCalendarTitle.mock.calls).toEqual([["c1", "Meeting B"]]);
+  });
+
+  it("a second reconnect during a reconnect re-read keeps the in-flight entry", async () => {
+    const o = deferred<unknown>();
+    const g1 = deferred<unknown>();
+    const g2 = deferred<unknown>();
+    fetchCurrentGoogleMeetings
+      .mockResolvedValueOnce(none)
+      .mockReturnValueOnce(g1.promise)
+      .mockReturnValueOnce(g2.promise)
+      .mockResolvedValueOnce(none);
+    fetchCurrentMeetings.mockReturnValueOnce(o.promise);
+    fetchMeetingsBetween.mockResolvedValue(one("O"));
+    setup("c1");
+    await settle();
+    await dispatch();
+    await settle();
+    // Two connects while the first re-read is pending: each re-reads the capture.
+    await connectionChanged();
+    await connectionChanged();
+    // The first re-read ends (dropped) while the second is still pending.
+    await act(async () => {
+      g1.resolve(none);
+    });
+    await settle();
+    // Its finally must not have cleared the second's entry: arm is null, so a
+    // third connect re-reads only if the in-flight entry survived.
+    await connectionChanged();
+    await settle();
+    const at = fetchCurrentGoogleMeetings.mock.calls[0][0];
+    expect(fetchCurrentGoogleMeetings).toHaveBeenCalledTimes(4);
+    expect(fetchCurrentGoogleMeetings.mock.calls.map((c) => c[0])).toEqual([at, at, at, at]);
+    await act(async () => {
+      g2.resolve(none);
+      o.resolve(one("LATE"));
+    });
+    await settle();
+    expect(savedKeys()).toEqual(["O"]);
+    expect(deleteCalendarSnapshot).not.toHaveBeenCalled();
+  });
+});
+
+describe("useGoogleMeetingCapture Outlook logging", () => {
+  const outlookReadLines = () =>
+    vi
+      .mocked(detectionLog)
+      .mock.calls.map((call) => call[0] as string)
+      .filter((line) => line.startsWith("outlook read"));
+
+  it("logs the Outlook outcome of each read", async () => {
+    setup("c1");
+    fetchCurrentGoogleMeetings.mockResolvedValue(none);
+    fetchCurrentMeetings
+      .mockResolvedValueOnce(one("O"))
+      .mockResolvedValueOnce({ kind: "absent" })
+      .mockResolvedValueOnce({ kind: "error", code: "GRAPH_NETWORK" });
+    for (let i = 0; i < 3; i += 1) {
+      await dispatch();
+      await settle();
+    }
+    expect(outlookReadLines()).toEqual([
+      "outlook read ok events=1 src=capture",
+      "outlook read absent src=capture",
+      "outlook read error GRAPH_NETWORK src=capture",
+    ]);
+  });
+
+  it("logs a timed-out Outlook read", async () => {
+    vi.useFakeTimers();
+    fetchCurrentGoogleMeetings.mockResolvedValue(one("A"));
+    fetchCurrentMeetings.mockReturnValue(new Promise(() => {}));
+    setup("c1");
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("meetingCaptureStarted"));
+      await vi.advanceTimersByTimeAsync(OUTLOOK_CHECK_TIMEOUT_MS);
+    });
+    expect(outlookReadLines()).toEqual(["outlook read timeout src=capture"]);
   });
 });
