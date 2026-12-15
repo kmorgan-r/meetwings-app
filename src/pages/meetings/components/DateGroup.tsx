@@ -73,6 +73,11 @@ export function DateGroup({
               notionUrl={notion?.url ?? null}
               notionTone={notion?.tone ?? null}
               onSendToNotion={onSendToNotion}
+              participantsJson="[]"
+              participantsFromTranscript={false}
+              summaryLine=""
+              sourceLabel=""
+              aiSuggestedTitle={null}
             />
           );
         })}

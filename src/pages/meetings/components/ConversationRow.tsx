@@ -3,30 +3,12 @@ import type { MouseEvent } from "react";
 import moment from "moment";
 import { Badge, Card, Button, Input } from "@/components";
 import { CheckIcon, PencilIcon, XIcon } from "lucide-react";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import type { NotionBadge } from "@/hooks/useNotionQueue";
 import { getMeetingSummaryByConversation, getEntitiesForSummary } from "@/lib/database";
-import { cn } from "@/lib/utils";
+import { ParticipantsLine, SourceIcons } from "./CalendarRow";
+import { RecordingActions } from "./RecordingActions";
 import { SummaryContent } from "@/pages/context-memory/components/SummaryContent";
 import type { MeetingSummary, KnowledgeEntity } from "@/types";
-
-/**
- * The badge's copy, keyed by the status `resolveBadge` picked.
- *
- * Written from the READER's side, not the column's: `unassigned` is a queue
- * status but "Odoo unassigned" is not a sentence anyone acts on, and `held` and
- * `pending` are two mechanisms for the same fact - the meeting has not left yet.
- * `cancelled` and `deleted` are absent because `resolveBadge` never returns
- * them; both are meetings the user deliberately removed.
- */
-const BADGE_COPY: Record<string, string> = {
-  failed: "Odoo send failed",
-  unassigned: "Needs a contact",
-  sending: "Sending to Odoo",
-  pending: "Waiting for Odoo",
-  held: "Waiting for Odoo",
-  sent: "Sent to Odoo",
-};
 
 export interface ConversationRowProps {
   id: string;
@@ -71,6 +53,14 @@ export interface ConversationRowProps {
   notionTone: NotionBadge["tone"] | null;
   /** Like `onSendToOdoo`: resolves to the line to show, or `null` once queued. `null` until Notion is set up. */
   onSendToNotion: ((id: string) => Promise<string | null>) | null;
+  /** `JSON.stringify` of a `ParticipantView[]`: a primitive the memo compares by value. */
+  participantsJson: string;
+  participantsFromTranscript: boolean;
+  /** One line of the summary, "" when there is none. */
+  summaryLine: string;
+  sourceLabel: "" | "G" | "O" | "GO";
+  /** The AI's own title when the calendar event named the conversation instead. */
+  aiSuggestedTitle: string | null;
 }
 
 /**
@@ -106,6 +96,11 @@ function ConversationRowInner({
   notionUrl,
   notionTone,
   onSendToNotion,
+  participantsJson,
+  participantsFromTranscript,
+  summaryLine,
+  sourceLabel,
+  aiSuggestedTitle,
 }: ConversationRowProps) {
   // Transient - reset from the `title` prop every time editing starts, so it
   // never needs to survive past the commit/cancel that ends it, and does not
@@ -115,10 +110,6 @@ function ConversationRowInner({
   // and the tick button could otherwise both fire again mid-flight.
   const [savingName, setSavingName] = useState(false);
   const [nameError, setNameError] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const [sendingNotion, setSendingNotion] = useState(false);
-  const [notionError, setNotionError] = useState<string | null>(null);
   const [summaryState, setSummaryState] = useState<
     { loading: true } | { loading: false; summary: MeetingSummary | null; entities: KnowledgeEntity[] } | null
   >(null);
@@ -166,30 +157,6 @@ function ConversationRowInner({
   const cancelName = () => {
     setNameError(null);
     onCancelRename();
-  };
-
-  const sendToOdoo = async (e: MouseEvent) => {
-    e.stopPropagation(); // the card's own onClick navigates
-    if (sending || !onSendToOdoo) return;
-    setSending(true);
-    setSendError(null);
-    try {
-      setSendError(await onSendToOdoo(id));
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const sendToNotion = async (e: MouseEvent) => {
-    e.stopPropagation(); // the card's own onClick navigates
-    if (sendingNotion || !onSendToNotion) return;
-    setSendingNotion(true);
-    setNotionError(null);
-    try {
-      setNotionError(await onSendToNotion(id));
-    } finally {
-      setSendingNotion(false);
-    }
   };
 
   return (
@@ -260,6 +227,7 @@ function ConversationRowInner({
             ) : (
               <>
                 <p className="line-clamp-1 text-sm">{title}</p>
+                <SourceIcons label={sourceLabel} />
                 <Button
                   variant="ghost"
                   size="icon"
@@ -291,68 +259,23 @@ function ConversationRowInner({
               {nameError}
             </p>
           )}
-          {sendError !== null && (
-            <p
-              className="text-xs text-destructive"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {sendError}
-            </p>
-          )}
-          {notionError !== null && (
-            <p
-              className="text-xs text-destructive"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {notionError}
-            </p>
+          <ParticipantsLine json={participantsJson} fromTranscript={participantsFromTranscript} />
+          {summaryLine !== "" && summaryState === null && (
+            <p className="truncate text-xs text-muted-foreground">{summaryLine}</p>
           )}
         </div>
         <div className="flex items-center gap-1">
-          {badgeStatus !== null && (
-            <Badge data-badge-status={badgeStatus} variant="outline" className="text-xs">
-              {BADGE_COPY[badgeStatus] ?? badgeStatus}
-              {badgeCount > 1 ? ` (${badgeCount})` : ""}
-              {whoLabel !== null ? ` · ${whoLabel}` : ""}
-            </Badge>
-          )}
-          {badgeStatus === null && onSendToOdoo && (
-            <Button size="sm" variant="outline" disabled={sending} onClick={sendToOdoo}>
-              {sending ? "Sending…" : "Send to Odoo"}
-            </Button>
-          )}
-          {notionLabel !== null && (
-            <Badge
-              data-notion-tone={notionTone ?? undefined}
-              variant="outline"
-              className={cn(
-                "text-xs",
-                notionTone === "attention" && "text-destructive",
-                notionTone === "waiting" && "text-muted-foreground",
-              )}
-            >
-              {notionUrl !== null ? (
-                <a
-                  href={notionUrl}
-                  className="underline"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation(); // the card's own onClick navigates
-                    void openUrl(notionUrl);
-                  }}
-                >
-                  {notionLabel}
-                </a>
-              ) : (
-                notionLabel
-              )}
-            </Badge>
-          )}
-          {notionLabel === null && onSendToNotion && !id.startsWith("sysaudio_conv_") && (
-            <Button size="sm" variant="outline" disabled={sendingNotion} onClick={sendToNotion}>
-              {sendingNotion ? "Sending…" : "Send to Notion"}
-            </Button>
-          )}
+          <RecordingActions
+            id={id}
+            badgeStatus={badgeStatus}
+            badgeCount={badgeCount}
+            whoLabel={whoLabel}
+            onSendToOdoo={onSendToOdoo}
+            notionLabel={notionLabel}
+            notionUrl={notionUrl}
+            notionTone={notionTone}
+            onSendToNotion={onSendToNotion}
+          />
           <Badge variant="outline" className="text-xs">
             {messageCount} messages
           </Badge>
@@ -367,6 +290,11 @@ function ConversationRowInner({
 
       {summaryState && (
         <div onClick={(e) => e.stopPropagation()}>
+          {aiSuggestedTitle !== null && (
+            <p className="text-xs text-muted-foreground">
+              Named from the calendar event. The AI suggested "{aiSuggestedTitle}".
+            </p>
+          )}
           {summaryState.loading ? (
             <p className="text-xs text-muted-foreground">Loading summary…</p>
           ) : summaryState.summary ? (
