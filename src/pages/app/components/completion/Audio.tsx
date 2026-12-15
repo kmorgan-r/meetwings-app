@@ -5,7 +5,7 @@ import { UseCompletionReturn } from "@/types";
 import { useApp } from "@/contexts";
 import { useMeetingAudio, useTranslation, useSpeakerDiarization } from "@/hooks";
 import { STORAGE_KEYS } from "@/config";
-import { secureGet, migrateFromLocalStorage } from "@/lib";
+import { readAssemblyAIKey } from "@/lib/storage/assemblyai-key.storage";
 
 export const Audio = ({
   enableVAD,
@@ -29,30 +29,30 @@ export const Audio = ({
     return localStorage.getItem(STORAGE_KEYS.SPEAKER_DIARIZATION_ENABLED) === "true";
   }, []);
 
-  // Load API key from secure storage (with migration from localStorage)
+  // Diarization uses API Setup's AssemblyAI key. Re-read when recording starts
+  // (enableVAD), so a key edited on the Speakers page (another window) is picked
+  // up even when another STT provider is selected.
   const [assemblyAIKey, setAssemblyAIKey] = useState("");
+  const liveKey = selectedSttProvider.variables?.api_key ?? selectedSttProvider.variables?.API_KEY;
 
   useEffect(() => {
-    const loadApiKey = async () => {
-      try {
-        // Migrate from localStorage if exists (one-time migration)
-        await migrateFromLocalStorage(STORAGE_KEYS.ASSEMBLYAI_API_KEY, true);
-
-        // Load from secure storage
-        const key = await secureGet(STORAGE_KEYS.ASSEMBLYAI_API_KEY);
-        setAssemblyAIKey(key || "");
-      } catch (error) {
-        console.error("[Audio] Failed to load API key from secure storage:", error);
+    let cancelled = false;
+    readAssemblyAIKey(selectedSttProvider)
+      .then((key) => {
+        if (!cancelled) setAssemblyAIKey(key);
+      })
+      .catch((error) => {
+        console.error("[Audio] Failed to load AssemblyAI key:", error);
         toast.error("Failed to load AssemblyAI API key", {
           description: "Secure storage error. Speaker diarization may not work. Please restart the application.",
         });
-        // DO NOT fallback to localStorage - this would defeat the security purpose
-        setAssemblyAIKey("");
-      }
+        if (!cancelled) setAssemblyAIKey("");
+      });
+    return () => {
+      cancelled = true;
     };
-
-    loadApiKey();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedSttProvider.provider, liveKey, enableVAD]);
 
   // Keep meetingTranscript in a ref for the getTranscriptEntries callback
   const meetingTranscriptRef = useRef(meetingTranscript);
