@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Button, Empty, Input } from "@/components";
 import { MessageCircleIcon, Search } from "lucide-react";
@@ -8,19 +8,32 @@ import { MessageCircleIcon, Search } from "lucide-react";
 // the components barrel now carries View.tsx, which imports that same barrel.
 // Either one would drag the whole chat-completion graph into this page's test
 // suites, which mock only the leaves the queue needs.
+import { useBoundaryClock } from "@/hooks/useBoundaryClock";
+import { rangeEvents, useCalendarRange } from "@/hooks/useCalendarRange";
 import { useHistory } from "@/hooks/useHistory";
+import { useMeetingSources } from "@/hooks/useMeetingSources";
 import { targetNameOf, useMeetingLogQueue } from "@/hooks/useMeetingLogQueue";
 import { useNotionQueue } from "@/hooks/useNotionQueue";
 import { PageLayout } from "@/layouts";
 import { isNoContactChosen, resolveBadge, resolveBadgeRow } from "@/lib/odoo/meeting-log";
 import { renameConversationManually } from "@/lib/database/chat-history.action";
 import { announceConversationTitle } from "@/lib/conversation-title-announce";
+import {
+  mergeMeetings,
+  nextBoundary,
+  splitList,
+  type MeetingItem,
+  type MergeInput,
+} from "@/lib/meetings/merge-meetings";
+import { listRange, localDayKey, MAX_EXTRA_WEEKS, startOfLocalDay } from "@/lib/meetings/ranges";
 import type { ConversationBadgeRow } from "@/types";
 import { AssignDialog } from "./components/AssignDialog";
+import { CalendarErrorLine } from "./components/CalendarErrorLine";
 import { ConversationList } from "./components/ConversationList";
 import { ProviderConfigReader } from "./components/ProviderConfigReader";
 import { NotionSection } from "./components/NotionSection";
 import { QueueStrip } from "./components/QueueStrip";
+import { UpcomingSection } from "./components/UpcomingSection";
 
 function plural(n: number): string {
   return `${n} ${n === 1 ? "meeting is" : "meetings are"} waiting.`;
@@ -50,7 +63,61 @@ export default function Meetings() {
   // Independent of Odoo config: a Notion-only user has no Odoo queue to speak of.
   const notion = useNotionQueue();
   const conversations = useHistory();
+  // AFTER useHistory: its mount load would otherwise supersede this hook's
+  // mount reload, which then resolves null and leaves both maps empty until
+  // the first window focus.
+  const { snapshots, digests } = useMeetingSources(conversations.reloadConversations);
   const navigate = useNavigate();
+
+  /**
+   * The merge's clock. It moves only at the next event start or end, or at
+   * local midnight (useBoundaryClock), never on a tick: every change re-merges
+   * and re-renders the list. The minute-level pills keep their own clocks.
+   */
+  const [now, setNow] = useState(() => Date.now());
+  // "Show more upcoming" clicks, each adding a week to the List range.
+  const [extraWeeks, setExtraWeeks] = useState(0);
+  const dayStart = startOfLocalDay(now);
+  // Day-snapped and memoised: a fresh range on every render would read the
+  // calendars on every render.
+  const listR = useMemo(() => listRange(dayStart, extraWeeks), [dayStart, extraWeeks]);
+  const cal = useCalendarRange(listR.startMs, listR.endMs, { keepPrevious: true });
+
+  // None of these inputs moves on the queue's 30-second tick.
+  const mergeInput = useMemo<MergeInput>(
+    () => ({
+      conversations: conversations.conversations,
+      snapshots,
+      digests,
+      google: rangeEvents(cal.google),
+      outlook: rangeEvents(cal.outlook),
+      now,
+    }),
+    [conversations.conversations, snapshots, digests, cal, now]
+  );
+  // The last merge, so unchanged items keep their identity across refreshes.
+  const prevItemsRef = useRef<MeetingItem[]>([]);
+  const items = useMemo(() => mergeMeetings(mergeInput, prevItemsRef.current), [mergeInput]);
+  useEffect(() => {
+    prevItemsRef.current = items;
+  }, [items]);
+  // Re-arms whenever events arrive or the clock moves.
+  const boundaryMs = useMemo(() => nextBoundary(mergeInput, now), [mergeInput, now]);
+  useBoundaryClock(boundaryMs, setNow);
+
+  const { upcoming, past } = useMemo(
+    () => splitList(items, now, listR.endMs),
+    [items, now, listR.endMs]
+  );
+  const todayKey = localDayKey(now);
+  const handleShowMore = useCallback(() => {
+    setExtraWeeks((weeks) => Math.min(weeks + 1, MAX_EXTRA_WEEKS));
+  }, []);
+  // A new user with a calendar and no recordings still gets the list.
+  const hasCalendarItems = items.some((item) => item.conversationId === null);
+  // Hidden with no calendar read, so that user's List is today's list.
+  const showUpcoming =
+    upcoming.length > 0 || cal.google.kind === "ok" || cal.outlook.kind === "ok";
 
   /**
    * One badge - and one "who was this with" name - per conversation, from the
@@ -341,7 +408,7 @@ export default function Meetings() {
         onCancelRename={handleCancelQueueRename}
       />
 
-      {conversations.conversations.length === 0 ? (
+      {conversations.conversations.length === 0 && !hasCalendarItems ? (
         <Empty
           isLoading={conversations.isLoading}
           icon={MessageCircleIcon}
@@ -360,19 +427,30 @@ export default function Meetings() {
               onChange={(e) => conversations.setSearch(e.target.value)}
             />
           </div>
+          <CalendarErrorLine google={cal.google} outlook={cal.outlook} />
+          {showUpcoming && (
+            <UpcomingSection
+              groups={upcoming}
+              search={search}
+              canShowMore={extraWeeks < MAX_EXTRA_WEEKS}
+              onShowMore={handleShowMore}
+              todayKey={todayKey}
+            />
+          )}
           {/*
-            The search filters THIS list and nothing above it. The strip is a
-            worklist, not a view of the history: filtering it would hide the one
-            thing on the page that will not resolve itself.
+            The search filters THESE lists and nothing above them. The strip is
+            a worklist, not a view of the history: filtering it would hide the
+            one thing on the page that will not resolve itself.
 
-            Group, sort and filter are ONE memo owned by ConversationList
-            itself, and that component is a React.memo boundary - see its own
-            doc comment for why: the queue's 30-second stale-claim tick lives
-            on this page (`queue.now`, consumed above by QueueStrip) and must
-            not re-run this list's grouping just to redraw a clock.
+            The filter is a memo owned by ConversationList itself, and that
+            component is a React.memo boundary - see its own doc comment for
+            why: the queue's 30-second stale-claim tick lives on this page
+            (`queue.now`, consumed above by QueueStrip) and must not re-run
+            this list's filter just to redraw a clock.
           */}
           <ConversationList
-            conversations={conversations.conversations}
+            groups={past}
+            todayKey={todayKey}
             search={search}
             badges={badges}
             whoNames={whoNames}

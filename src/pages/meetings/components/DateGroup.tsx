@@ -1,12 +1,24 @@
 import moment from "moment";
-import type { ConversationListItem } from "@/types";
 import type { NotionBadge } from "@/hooks/useNotionQueue";
+import type { MeetingItem } from "@/lib/meetings/merge-meetings";
+import { CalendarRow } from "./CalendarRow";
 import { ConversationRow } from "./ConversationRow";
+
+/** "Today · Tue, Dec 15" or "Tue, Dec 15". A <p>, not a heading: see DateGroup. */
+export function DayHeading({ dayKey, isToday }: { dayKey: string; isToday: boolean }) {
+  return (
+    <p data-day-key={dayKey} className="text-xs text-muted-foreground select-none font-medium">
+      {`${isToday ? "Today · " : ""}${moment(dayKey).format("ddd, MMM D")}`}
+    </p>
+  );
+}
 
 export interface DateGroupProps {
   /** `YYYY-MM-DD`, the key the page grouped on. */
-  dateKey: string;
-  conversations: ConversationListItem[];
+  dayKey: string;
+  isToday: boolean;
+  /** Recordings and Not recorded calendar items, already in display order. */
+  items: MeetingItem[];
   badges: ReadonlyMap<string, { status: string; count: number }>;
   whoNames: ReadonlyMap<string, string>;
   onOpen: (id: string) => void;
@@ -28,8 +40,9 @@ export interface DateGroupProps {
  * on this page, and its own suite addresses its sections by heading level.
  */
 export function DateGroup({
-  dateKey,
-  conversations,
+  dayKey,
+  isToday,
+  items,
   badges,
   whoNames,
   onOpen,
@@ -43,28 +56,43 @@ export function DateGroup({
 }: DateGroupProps) {
   return (
     <div className="flex flex-col gap-3">
-      <p className="text-xs text-muted-foreground select-none font-medium">
-        {moment(dateKey).format("ddd, MMM D")}
-      </p>
+      <DayHeading dayKey={dayKey} isToday={isToday} />
       <div className="grid grid-cols-1 gap-3">
-        {conversations.map((doc) => {
-          // Flattened HERE, so a row never receives the map or the badge object
-          // - both get a new identity on every reload.
-          const badge = badges.get(doc.id) ?? null;
-          const whoLabel = whoNames.get(doc.id) ?? null;
-          const notion = notionBadges.get(doc.id) ?? null;
+        {items.map((item) => {
+          // Flattened HERE, to primitives: a row never receives the item, the
+          // people array or a map - each gets a new identity on every reload.
+          const participantsJson = JSON.stringify(item.people);
+          const id = item.conversationId;
+          if (id === null) {
+            return (
+              <CalendarRow
+                key={item.key}
+                itemKey={item.key}
+                title={item.title}
+                startMs={item.startMs}
+                endMs={item.endMs}
+                isAllDay={item.isAllDay}
+                kind="notRecorded"
+                sourceLabel={item.sourceLabel}
+                participantsJson={participantsJson}
+              />
+            );
+          }
+          const badge = badges.get(id) ?? null;
+          const whoLabel = whoNames.get(id) ?? null;
+          const notion = notionBadges.get(id) ?? null;
           return (
             <ConversationRow
-              key={doc.id}
-              id={doc.id}
-              title={doc.title}
-              messageCount={doc.messageCount}
-              updatedAt={doc.updatedAt}
+              key={item.key}
+              id={id}
+              title={item.title}
+              messageCount={item.messageCount}
+              updatedAt={item.updatedAt}
               badgeStatus={badge?.status ?? null}
               badgeCount={badge?.count ?? 0}
               whoLabel={whoLabel}
               onOpen={onOpen}
-              isRenaming={doc.id === renamingId}
+              isRenaming={id === renamingId}
               onStartRename={onStartRename}
               onCommitRename={onCommitRename}
               onCancelRename={onCancelRename}
@@ -73,11 +101,11 @@ export function DateGroup({
               notionUrl={notion?.url ?? null}
               notionTone={notion?.tone ?? null}
               onSendToNotion={onSendToNotion}
-              participantsJson="[]"
-              participantsFromTranscript={false}
-              summaryLine=""
-              sourceLabel=""
-              aiSuggestedTitle={null}
+              participantsJson={participantsJson}
+              participantsFromTranscript={item.participantsFromTranscript}
+              summaryLine={item.summaryLine}
+              sourceLabel={item.sourceLabel}
+              aiSuggestedTitle={item.aiSuggestedTitle}
             />
           );
         })}

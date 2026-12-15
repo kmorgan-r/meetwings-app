@@ -106,6 +106,9 @@ export const STORAGE_KEYS = {
   // When Notion first read as fully set up (ms epoch); floors crash recovery.
   NOTION_SETUP_AT: "notion_setup_at",
 
+  // The Meetings page's last view: "list" or "calendar".
+  MEETINGS_VIEW: "meetings_view",
+
   // When the silent updater last completed an update check (ms epoch).
   UPDATER_LAST_CHECK_AT: "updater_last_check_at",
   // Set just before a silent install: Windows' installer relaunches with the

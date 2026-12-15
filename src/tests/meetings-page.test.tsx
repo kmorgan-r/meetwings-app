@@ -46,6 +46,18 @@ const history = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/database/chat-history.action", () => history);
 
+// The page's calendar and batched-read leaves: no calendar, no snapshots, no
+// digests (see helpers/meetings-page-mocks.ts).
+vi.mock("@/hooks/useCalendarRange", async () => (await import("./helpers/meetings-page-mocks")).calendarRangeModule);
+vi.mock(
+  "@/lib/database/calendar-snapshot.action",
+  async () => (await import("./helpers/meetings-page-mocks")).calendarSnapshotActionModule
+);
+vi.mock(
+  "@/lib/database/summary-digest.action",
+  async () => (await import("./helpers/meetings-page-mocks")).summaryDigestModule
+);
+
 // `View.tsx` (the header-rename suite below) calls this hook for its own
 // message-loading and completion plumbing, none of which that suite exercises
 // - only the rename control in `rightSlot` and the `[]`-deped title listener

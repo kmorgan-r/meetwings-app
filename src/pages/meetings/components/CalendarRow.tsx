@@ -91,7 +91,9 @@ function CalendarRowInner({
       data-calendar-item={itemKey}
       className={cn(
         "shadow-none select-none gap-0 !bg-black/5 dark:!bg-white/5",
-        notRecorded ? "p-2 opacity-60" : "p-4"
+        // All-day rows are thin, like Not recorded ones.
+        notRecorded || isAllDay ? "p-2" : "p-4",
+        notRecorded && "opacity-60"
       )}
     >
       <div className="flex items-center justify-between gap-2">
