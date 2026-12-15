@@ -91,6 +91,12 @@ export async function loadGraphConfigState(): Promise<GraphConfigState> {
   } catch {
     return { state: "unreadable", config: null };
   }
+  // Parsed but the wrong shape: unreadable, never a throw (callers rely on a
+  // non-rejecting read).
+  if (typeof parsed !== "object" || parsed === null) return { state: "unreadable", config: null };
+  for (const v of [parsed.clientId, parsed.authority]) {
+    if (v !== undefined && typeof v !== "string") return { state: "unreadable", config: null };
+  }
 
   return classifyGraphConfig(parsed);
 }
