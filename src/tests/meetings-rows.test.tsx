@@ -166,6 +166,33 @@ describe("CalendarRow", () => {
     expect(screen.getByText("Not recorded")).toBeInTheDocument();
   });
 
+  it("pill reads All day for an all-day event, and Ended, never a negative time, once it is over", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 15, 10, 20));
+    const at = (h: number, mi = 0) => new Date(2026, 11, 15, h, mi).getTime();
+    const day = (d: number) => new Date(2026, 11, d).getTime();
+
+    const { rerender } = render(<CalendarRow {...calProps({ isAllDay: true, startMs: day(15), endMs: day(16) })} />);
+    expect(screen.getByText("All day")).toBeInTheDocument();
+    expect(screen.queryByText("Now")).toBeNull();
+    // A past one keeps its Not recorded pill and still says All day.
+    rerender(<CalendarRow {...calProps({ kind: "notRecorded", isAllDay: true, startMs: day(14), endMs: day(15) })} />);
+    expect(screen.getByText("All day")).toBeInTheDocument();
+    expect(screen.getByText("Not recorded")).toBeInTheDocument();
+
+    // Still Upcoming until the page re-splits it at the next boundary.
+    rerender(<CalendarRow {...calProps({ startMs: at(10), endMs: at(10, 21) })} />);
+    expect(screen.getByText("Now")).toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(screen.getByText("Ended")).toBeInTheDocument();
+
+    rerender(<CalendarRow {...calProps({ startMs: at(9), endMs: at(10) })} />);
+    expect(screen.getByText("Ended")).toBeInTheDocument();
+    expect(screen.queryByText(/In -/)).toBeNull();
+  });
+
   it("shows (No title) for an untitled event", () => {
     const start = new Date(2026, 11, 16, 9).getTime();
     const event: CalendarEvent = {

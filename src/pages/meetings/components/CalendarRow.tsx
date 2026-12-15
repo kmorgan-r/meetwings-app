@@ -43,8 +43,11 @@ export function ParticipantsLine({ json, fromTranscript = false }: { json: strin
   );
 }
 
-function pillText(startMs: number, endMs: number, now: number): string {
-  if (startMs <= now && now < endMs) return "Now";
+function pillText(startMs: number, endMs: number, isAllDay: boolean, now: number): string {
+  if (isAllDay) return "All day";
+  // Until the page re-splits it to Not recorded at the next boundary.
+  if (now >= endMs) return "Ended";
+  if (startMs <= now) return "Now";
   const tomorrow = addLocalDays(startOfLocalDay(now), 1);
   if (startMs >= tomorrow) return "Upcoming";
   const minutes = Math.ceil((startMs - now) / 60_000);
@@ -54,11 +57,11 @@ function pillText(startMs: number, endMs: number, now: number): string {
   return m === 0 ? `In ${h} h` : `In ${h} h ${m} min`;
 }
 
-function RelativePill({ startMs, endMs }: { startMs: number; endMs: number }) {
+function RelativePill({ startMs, endMs, isAllDay }: { startMs: number; endMs: number; isAllDay: boolean }) {
   const now = useNow(60_000);
   return (
     <Badge variant="outline" className="text-xs">
-      {pillText(startMs, endMs, now)}
+      {pillText(startMs, endMs, isAllDay, now)}
     </Badge>
   );
 }
@@ -99,9 +102,12 @@ function CalendarRowInner({
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex min-w-0 items-center gap-1">
-            <span className="shrink-0 text-xs text-muted-foreground">
-              {isAllDay ? "All day" : moment(startMs).format("hh:mm A")}
-            </span>
+            {/* An Upcoming all-day row says so in its pill. */}
+            {(notRecorded || !isAllDay) && (
+              <span className="shrink-0 text-xs text-muted-foreground">
+                {isAllDay ? "All day" : moment(startMs).format("hh:mm A")}
+              </span>
+            )}
             <p className="line-clamp-1 text-sm">{title}</p>
             <SourceIcons label={sourceLabel} />
           </div>
@@ -112,7 +118,7 @@ function CalendarRowInner({
             Not recorded
           </Badge>
         ) : (
-          <RelativePill startMs={startMs} endMs={endMs} />
+          <RelativePill startMs={startMs} endMs={endMs} isAllDay={isAllDay} />
         )}
       </div>
     </Card>
