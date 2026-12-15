@@ -70,6 +70,24 @@ describe("useHistory reload", () => {
     expect(result.current.conversations).toEqual([c]);
   });
 
+  it("a reload that supersedes the mount load clears isLoading", async () => {
+    const mount = deferred<ConversationListItem[]>();
+    listConversations.mockReturnValueOnce(mount.promise);
+    const { result } = renderHook(() => useHistory());
+    expect(result.current.isLoading).toBe(true);
+    const c = row("c");
+    listConversations.mockResolvedValueOnce([c]);
+    await act(async () => {
+      await result.current.reloadConversations();
+    });
+    await act(async () => {
+      mount.resolve([row("a")]);
+      await mount.promise;
+    });
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.conversations).toEqual([c]);
+  });
+
   it("of two overlapping reloads the later one wins", async () => {
     listConversations.mockResolvedValueOnce([]);
     const { result } = renderHook(() => useHistory());

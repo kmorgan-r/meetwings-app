@@ -90,6 +90,9 @@ export function useHistory(): UseHistoryReturn {
     } catch (error) {
       console.error("Failed to reload conversations:", error);
       return null;
+    } finally {
+      // The latest load owns isLoading, even when it superseded a refresh.
+      if (token === loadSeq.current) setIsLoading(false);
     }
   }, []);
 
