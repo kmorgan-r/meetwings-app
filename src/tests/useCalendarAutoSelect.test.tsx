@@ -15,6 +15,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import { useCalendarAutoSelect } from "@/hooks/useCalendarAutoSelect";
+import { detectionLog } from "@/lib/detection-log";
 import {
   autoRecordingStarted,
   getActiveAutoRecording,
@@ -78,7 +79,7 @@ function deferred<T>() {
 
 type AddResult = { ok: boolean; reason?: "cap" };
 
-function setup(contacts: OdooContact[] | null = CONTACTS) {
+function setup(contacts: OdooContact[] | null = CONTACTS, recording = true) {
   const addTarget = vi.fn(async (_t: SelectedTarget): Promise<AddResult> => ({ ok: true }));
   const onCreateContact = vi.fn(
     async (p: CalendarParticipant, _d: { name: string; parentId: number | null }): Promise<CreateContactResult> => ({
@@ -88,9 +89,15 @@ function setup(contacts: OdooContact[] | null = CONTACTS) {
   );
   const targetsRef = { current: [] as SelectedTarget[] };
   const view = renderHook(
-    (p: { contacts: OdooContact[] | null }) =>
-      useCalendarAutoSelect({ contacts: p.contacts, targetsRef, addTarget, onCreateContact }),
-    { initialProps: { contacts } }
+    (p: { contacts: OdooContact[] | null; recording?: boolean }) =>
+      useCalendarAutoSelect({
+        contacts: p.contacts,
+        recording: p.recording ?? true,
+        targetsRef,
+        addTarget,
+        onCreateContact,
+      }),
+    { initialProps: { contacts, recording } as { contacts: OdooContact[] | null; recording?: boolean } }
   );
   return { ...view, addTarget, onCreateContact, targetsRef };
 }
@@ -100,6 +107,9 @@ async function captureStarts() {
     window.dispatchEvent(new CustomEvent("meetingCaptureStarted"));
   });
 }
+
+/** The detection.log lines written so far (setup.ts mocks the logger). */
+const logged = () => vi.mocked(detectionLog).mock.calls.map(([line]) => line);
 
 /** Lets a run that is not parked on a deferred reach its end. */
 async function settle() {
@@ -169,7 +179,7 @@ describe("useCalendarAutoSelect", () => {
     expect(fetchCurrentMeetings).not.toHaveBeenCalled();
   });
 
-  it("treats the cache as stale after an instance change until the contacts are replaced", async () => {
+  it("waits out a stale cache after an instance change and runs once the contacts are replaced", async () => {
     const { rerender } = setup();
     await waitFor(() => expect(listeners.get("odoo-instance-changed")?.size).toBe(1));
     await act(async () => {
@@ -181,7 +191,6 @@ describe("useCalendarAutoSelect", () => {
     expect(fetchCurrentMeetings).not.toHaveBeenCalled();
 
     rerender({ contacts: [...CONTACTS] });
-    await captureStarts();
     await waitFor(() => expect(fetchCurrentMeetings).toHaveBeenCalledTimes(1));
   });
 
@@ -257,6 +266,7 @@ describe("useCalendarAutoSelect", () => {
       await settle();
       expect(addTarget).toHaveBeenCalledTimes(1);
       expect(onCreateContact).not.toHaveBeenCalled();
+      expect(logged()).toContain("autoselect stop add-refused");
     }
   );
 
@@ -295,6 +305,7 @@ describe("useCalendarAutoSelect", () => {
     });
     await settle();
     expect(addTarget).toHaveBeenCalledTimes(1);
+    expect(logged()).toContain("autoselect stop targets-changed");
   });
 
   it("writes nothing when a new conversation starts during the calendar call", async () => {
@@ -351,6 +362,7 @@ describe("useCalendarAutoSelect", () => {
     await captureStarts();
     await captureStarts();
     expect(fetchCurrentMeetings).toHaveBeenCalledTimes(1);
+    expect(logged()).toContain("autoselect skip in-flight");
 
     await act(async () => {
       parked.resolve(meetingWith(AT_CFO));
@@ -372,5 +384,155 @@ describe("useCalendarAutoSelect", () => {
     await captureStarts();
     await settle();
     expect(fetchCurrentMeetings).toHaveBeenCalledTimes(3);
+  });
+});
+
+// The app launched into a call that was already on: detection opens the mic
+// about 2 s after launch, before the app-start Odoo sync has filled the cache.
+describe("useCalendarAutoSelect when capture starts before the contact cache is ready", () => {
+  it("runs once the cache turns ready", async () => {
+    const { rerender, addTarget } = setup(null);
+    await captureStarts();
+    await settle();
+    expect(fetchCurrentMeetings).not.toHaveBeenCalled();
+
+    rerender({ contacts: CONTACTS });
+    await waitFor(() =>
+      expect(addTarget).toHaveBeenCalledWith({ model: "res.partner", resId: 7, name: "Cleo Cfo" })
+    );
+    expect(logged()).toContain("autoselect retry");
+  });
+
+  it("keeps waiting through an empty cache", async () => {
+    const { rerender } = setup(null);
+    await captureStarts();
+    rerender({ contacts: [] });
+    await settle();
+    expect(fetchCurrentMeetings).not.toHaveBeenCalled();
+
+    rerender({ contacts: CONTACTS });
+    await waitFor(() => expect(fetchCurrentMeetings).toHaveBeenCalledTimes(1));
+  });
+
+  it("runs only once", async () => {
+    const { rerender } = setup(null);
+    await captureStarts();
+    rerender({ contacts: CONTACTS });
+    await waitFor(() => expect(fetchCurrentMeetings).toHaveBeenCalledTimes(1));
+    await settle();
+
+    rerender({ contacts: [...CONTACTS] });
+    await settle();
+    expect(fetchCurrentMeetings).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds the retry while capture is stopped and runs when it resumes", async () => {
+    const { rerender } = setup(null);
+    await captureStarts();
+    rerender({ contacts: null, recording: false });
+    rerender({ contacts: CONTACTS, recording: false });
+    await settle();
+    expect(fetchCurrentMeetings).not.toHaveBeenCalled();
+
+    rerender({ contacts: CONTACTS, recording: true });
+    await waitFor(() => expect(fetchCurrentMeetings).toHaveBeenCalledTimes(1));
+  });
+
+  it("does not run when the cache turns ready with no capture waiting", async () => {
+    const { rerender } = setup(null);
+    rerender({ contacts: CONTACTS });
+    await settle();
+    expect(fetchCurrentMeetings).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => void]>([
+    ["a new conversation starts", () => window.dispatchEvent(new CustomEvent("newConversationStarted"))],
+    ["the user clears the targets", () => window.dispatchEvent(new CustomEvent("odooTargetsCleared"))],
+    ["the meeting is over", () => window.dispatchEvent(new CustomEvent("meetingOver"))],
+    [
+      "the Odoo instance changes",
+      () => {
+        for (const handler of listeners.get("odoo-instance-changed") ?? []) handler({ payload: null });
+      },
+    ],
+  ])("stops waiting when %s first", async (_label, interrupt) => {
+    const { rerender } = setup(null);
+    await waitFor(() => expect(listeners.get("odoo-instance-changed")?.size).toBe(1));
+    await captureStarts();
+    await act(async () => {
+      interrupt();
+    });
+
+    rerender({ contacts: CONTACTS });
+    await settle();
+    expect(fetchCurrentMeetings).not.toHaveBeenCalled();
+    expect(logged()).toContain("autoselect wait dropped");
+  });
+});
+
+describe("useCalendarAutoSelect detection.log", () => {
+  it.each<[string, () => OdooContact[] | null, string]>([
+    [
+      "the setting is off",
+      () => {
+        vi.mocked(localStorage.getItem).mockImplementation((key: string) =>
+          key === "calendar_auto_select_enabled" ? "false" : null
+        );
+        return CONTACTS;
+      },
+      "autoselect skip disabled",
+    ],
+    ["the cache is not ready", () => null, "autoselect wait contacts=null"],
+    ["the cache is empty", () => [], "autoselect wait contacts=empty"],
+    [
+      "Outlook is not connected",
+      () => {
+        fetchCurrentMeetings.mockImplementation(async () => ({ kind: "absent" }));
+        return CONTACTS;
+      },
+      "autoselect skip calendar=absent",
+    ],
+    [
+      "the calendar call fails",
+      () => {
+        fetchCurrentMeetings.mockImplementation(async () => ({ kind: "error", code: "GRAPH_NETWORK" }));
+        return CONTACTS;
+      },
+      "autoselect skip calendar=error GRAPH_NETWORK",
+    ],
+    [
+      "no meeting is on now",
+      () => {
+        fetchCurrentMeetings.mockImplementation(async () => ({ ...meetingWith(), events: [] }));
+        return CONTACTS;
+      },
+      "autoselect skip plan=no-meeting",
+    ],
+    ["it adds the attendees", () => CONTACTS, "autoselect apply add=1 create=0"],
+    [
+      "a create does not give a usable contact",
+      () => {
+        fetchCurrentMeetings.mockImplementation(async () => meetingWith(NEW_A));
+        return CONTACTS;
+      },
+      "autoselect create busy",
+    ],
+    [
+      "the run throws",
+      () => {
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        fetchCurrentMeetings.mockImplementation(async () => {
+          throw new Error("boom");
+        });
+        return CONTACTS;
+      },
+      "autoselect error",
+    ],
+  ])("says why when %s", async (_label, arrange, line) => {
+    const { onCreateContact } = setup(arrange());
+    onCreateContact.mockResolvedValue({ kind: "busy" });
+    await captureStarts();
+    await settle();
+    await waitFor(() => expect(logged()).toContain(line));
   });
 });
