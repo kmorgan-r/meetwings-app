@@ -37,8 +37,8 @@ Four places treat a new call as the old one:
 ## 3. Goals, non-goals, anti-goals
 
 **Goals**
-- When a detected call starts inside places 2 or 3 above, and nothing tells the two calls apart, it becomes a
-  **new meeting at once**, and a card asks "New meeting?" with a way to say it was the same meeting.
+- When a detected call starts inside place 3 above (the 60-second gap), and nothing tells the two calls apart,
+  it becomes a **new meeting at once**, and a card asks "New meeting?" with a way to say it was the same meeting.
 - With no answer, it stays a new meeting (owner's call).
 - "Same meeting" puts the call back into the previous conversation, with the previous Odoo contact.
 - When the app or the calendar already tells the calls apart, the app decides without asking.
@@ -46,6 +46,10 @@ Four places treat a new call as the old one:
 **Non-goals**
 - Place 1, gaps under about 6 s (Teams) or 10 s (Chrome). The owner's gaps are longer than 10 s. The detector
   is unchanged.
+- Place 2, the 5-second grace (owner's call, 2026-12-21). A call detected inside it comes back within about 8 s
+  (Teams) or 12 s (Chrome) of the mic going quiet: mostly mid-call detection dropouts, not the owner's
+  back-to-back calls. It keeps today's rule, with no card. Accepted cost: a new call joined that fast still
+  merges silently.
 - Changing `CALL_END_GRACE_MS`, `NEW_CONVERSATION_GAP_MS` or `RESTART_QUIET_MS`.
 - Merging two meetings later from the Meetings page.
 - Joining the two calls' Odoo/Notion notes into one. Notes are per recording today, and stay so (see 5.4).
@@ -93,20 +97,21 @@ otherwise.
 
 What each result does:
 
-- `same`: today's behaviour. The call continues, with no card. In the grace, the grace is cancelled. In the
-  gap, the conversation is appended to.
-- `new`: split, no card. In the grace this is today's new-call path. In the gap it is new: the evidence now
-  splits it there too.
-- `unknown`: split, and show the card (5.3). In both places this replaces today's silent merge.
+- `same`: today's behaviour. The conversation is appended to, with no card.
+- `new`: split, no card. New in the gap: the app or the calendar now splits it there too.
+- `unknown`: split, and show the card (5.3). This replaces today's silent merge.
+
+In the grace the rule does not change: `new` takes today's new-call path, and `same` and `unknown` keep the call
+going, as `isSameCall` does today. `isSameCall` can become `decision !== "new"` on top of the new decision, or
+stay as it is.
 
 ### 5.2 Where it runs
 
-Both checks live in `useMeetingAutoRecord`, inside the single `meeting-detected` op (`onDetected`), so no
+The check lives in `useMeetingAutoRecord`, inside the single `meeting-detected` op (`onDetected`), so no
 queued `meeting-ended` can slip between the split and the start.
 
-- **In the grace (place 2).** As today, with the new decision. `new` and `unknown` both take the existing
-  new-call path: `stopRecording({ reason: "call-ended", auto: false, capEndedAt: g.endedAt, widen: false })`,
-  then `startNewConversation()`, then `handleDetected`.
+- **In the grace (place 2): unchanged.** A detection with a grace running takes today's path, and never
+  reaches the gap check below.
 - **In the gap (place 3).** A detection with no grace running, where the current conversation would be
   appended to. "Would be appended to" must be the **same test** the capture-edge rollover in `useCompletion`
   uses: a meeting line (an entry with `audioSource`) within `NEW_CONVERSATION_GAP_MS` of now. Extract that test
@@ -226,6 +231,7 @@ deletes each.
 - No answer means a new meeting.
 - Gaps under 10 s (place 1) are out of scope.
 - Approach 1: split at once, undo on "Same meeting".
+- The 5-second grace keeps today's rule, with no card (dropouts mid-call land there).
 
 **Mine, open to the owner's correction**
 - The card appears only when nothing tells the calls apart; the app or the calendar decides silently otherwise.
@@ -258,8 +264,9 @@ The suite is Vitest under `src/tests`.
 - `meeting-auto-record.decisions.test.ts`: the decision table in 5.1, row by row.
 - Card store: the new kind's TTL, hold, replacement, and that a replacement drops the snapshot.
 - `useMeetingAutoRecord` hook tests:
-  - in the grace, `unknown` splits and shows the card, `same` does neither, and `new` splits silently;
-  - in the gap, the same three, plus no split when the conversation would not be appended to;
+  - in the gap, `unknown` splits and shows the card, `same` does neither, and `new` splits silently;
+  - no split when the conversation would not be appended to;
+  - in the grace, today's results hold, and no card ever shows;
   - no split and no card when `decideOnDetected` does not start;
   - "Same meeting" runs the merge steps in order, and a failure leaves B new with a toast;
   - a transcript autosave or an AI answer that lands during the merge ends up in A, and B is not re-created;
@@ -270,4 +277,4 @@ The suite is Vitest under `src/tests`.
   - B's clock starts fresh after a gap-path split.
 - `useOdooTarget`: the restore puts back a snapshot taken before a new chat cleared it.
 - Existing tests that pin "in the grace with no calendar = same call" (`useMeetingAutoRecord.auto-stop`,
-  `.lifecycle`, `meeting-auto-record.decisions`) change to the new behaviour.
+  `.lifecycle`, `meeting-auto-record.decisions`) stay green unchanged.
