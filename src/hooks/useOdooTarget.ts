@@ -899,6 +899,12 @@ export function useOdooTarget({
       const next = last ? fromSelectedTarget(last) : null;
       setTarget(next);
       targetRef.current = next;
+      // The panel shows again once `target` is set: the lookup on it belongs
+      // to whoever was picked last, not to the restored contact.
+      contactRef.current = null;
+      setOpportunities(null);
+      setOpportunityError(null);
+      setIsLookingUp(false);
       applyTargets(restored);
       bumpEpoch();
       onTargetsRestored?.(notion);

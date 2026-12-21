@@ -2146,4 +2146,44 @@ describe("conversationTargetsRestored", () => {
     await expect(outcome).resolves.toEqual({ ok: false });
     expect(action.addSelectedTarget.mock.calls.map((c) => (c as unknown[])[1])).toEqual([A1, A2]);
   });
+
+  // ContactPicker shows the single-flow panel once `target` is set, so B's
+  // lookup would sit, clickable, under A's contact.
+  it("resets B's single-flow lookup and ignores its late result", async () => {
+    const deal = { id: 77, name: "B's deal" } as OdooOpportunity;
+    const late = deferred<OdooOpportunity[]>();
+    const { result } = await mounted();
+    odoo.fetchOpportunities.mockResolvedValueOnce([deal] as never);
+    await act(async () => void (await result.current.pickerProps.onSelect(ada)));
+    expect(result.current.pickerProps.opportunities).toEqual([deal]);
+    odoo.fetchOpportunities.mockImplementationOnce(() => late.promise as never);
+    await act(async () => void result.current.pickerProps.onRetryOpportunities());
+    expect(result.current.pickerProps.isLookingUp).toBe(true);
+
+    act(() => void restore());
+
+    expect(result.current.pickerProps.opportunities).toBeNull();
+    expect(result.current.pickerProps.opportunityError).toBeNull();
+    expect(result.current.pickerProps.isLookingUp).toBe(false);
+
+    await act(async () => late.resolve([deal]));
+    await settle();
+    expect(result.current.pickerProps.opportunities).toBeNull();
+    expect(result.current.pickerProps.isLookingUp).toBe(false);
+
+    // "Look up" must not reuse B's contact: A's targets end on a lead with no
+    // contact, so there is nothing to fetch.
+    odoo.fetchOpportunities.mockClear();
+    await act(async () => void (await result.current.pickerProps.onRetryOpportunities()));
+    expect(odoo.fetchOpportunities).not.toHaveBeenCalled();
+  });
+
+  it("drops B's lookup error", async () => {
+    const { result } = await mounted();
+    odoo.fetchOpportunities.mockRejectedValueOnce(new Error("down"));
+    await act(async () => void (await result.current.pickerProps.onSelect(ada)));
+    expect(result.current.pickerProps.opportunityError).not.toBeNull();
+    act(() => void restore());
+    expect(result.current.pickerProps.opportunityError).toBeNull();
+  });
 });
