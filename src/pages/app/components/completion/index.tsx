@@ -106,6 +106,7 @@ export const Completion = ({
   useCalendarAutoSelect({
     contacts:
       odoo.pickerProps.cache.kind === "ready" ? odoo.pickerProps.cache.contacts : null,
+    recording: completion.recording,
     targetsRef: odoo.targetsRef,
     addTarget: odoo.addTarget,
     onCreateContact: odoo.onCreateContact,
