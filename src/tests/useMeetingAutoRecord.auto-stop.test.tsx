@@ -1625,6 +1625,35 @@ describe("useMeetingAutoRecord - gap after a call", () => {
       }
     );
 
+    it("a mic close with auto-record off reads no calendar", async () => {
+      stored = { meeting_auto_record_enabled: "false" };
+      await recordAByHand();
+      await readBack();
+
+      expect(mocks.fetchMeetings).not.toHaveBeenCalled();
+      expect(mocks.fetchGoogle).not.toHaveBeenCalled();
+    });
+
+    it("a recording stopped by turning auto-record off leaves no process for a later hand close", async () => {
+      // The calendar alone says same: a stale Teams process would make Zoom new.
+      mocks.fetchMeetings.mockResolvedValue(oneSlot());
+      const h = mount(makeAudio(), { meetingAssistMode: true, gapEndedAt: null });
+      await flush();
+      await fireActed("meeting-detected", { process: TEAMS });
+      await waitFor(() => expect(h.setEnableVAD).toHaveBeenCalledWith(true));
+      await fireActed("meeting-detection-setting-changed", { enabled: false });
+      await waitFor(() => expect(h.setEnableVAD).toHaveBeenCalledWith(false));
+      await fireActed("meeting-detection-setting-changed", { enabled: true });
+      await h.setMicOpen(true);
+      h.gap.endedAt = Date.now();
+      await h.setMicOpen(false);
+      await readBack();
+
+      await detectB(ZOOM);
+
+      expect(h.startNewConversation).not.toHaveBeenCalled();
+    });
+
     it("B's mic opens without waiting for a read that never resolves", async () => {
       mocks.fetchMeetings.mockImplementation(neverRead);
       const h = await recordA();

@@ -841,9 +841,14 @@ export const useMeetingAutoRecord = ({
   // check never waits on one. Hand-recorded, it has no process (Outlook).
   const recordEndedCall = () => {
     const process = startedProcessRef.current;
+    startedProcessRef.current = undefined;
+    // Auto-record off: no gap split can use a read. No ended call means unknown.
+    if (!enabledRef.current || !listenersOkRef.current) {
+      endedCallRef.current = null;
+      return;
+    }
     const ended: EndedCall = { process, gated: isGatedProcess(process), events: "pending" };
     endedCallRef.current = ended;
-    startedProcessRef.current = undefined;
     void readCalendarEvents(process).then((events) => {
       if (endedCallRef.current === ended) ended.events = events;
     });
