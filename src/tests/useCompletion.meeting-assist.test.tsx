@@ -2510,6 +2510,22 @@ describe("useCompletion meeting assist mode", () => {
           ]);
         });
 
+        it("keeps the in-memory copy of an A line, translation and all", async () => {
+          const { result, undo } = await armMerge();
+          line(result, "B1");
+          // The row in the database has no translation column.
+          const translated: MergeUndo = {
+            ...undo,
+            messages: undo.messages.map((m) =>
+              m.content === "A1" ? { ...m, translation: "Hola" } : m
+            ),
+          };
+          await merge(result, translated);
+
+          expect(contents(result.current.conversationHistory)).toEqual(["A1", "B1"]);
+          expect(result.current.conversationHistory[0].translation).toBe("Hola");
+        });
+
         it("an A answer queued behind the merge joins A's live history", async () => {
           enableProviderGate();
           vi.mocked(conversationExists).mockResolvedValue(true);
@@ -2813,6 +2829,32 @@ describe("useCompletion meeting assist mode", () => {
           expectNoWrite();
           expect(result.current.currentConversationId).toBe(THIRD.id);
           expect(contents(result.current.conversationHistory)).toEqual(["C1"]);
+        });
+
+        it.each([
+          ["B's recording stops", () => autoRecordingStopped()],
+          [
+            "another recording starts",
+            () => {
+              autoRecordingStopped();
+              autoRecordingStarted({ app: "teams", gated: false, stop: vi.fn() });
+            },
+          ],
+        ])("does nothing when %s while A's read is pending", async (_, makeStale) => {
+          const { result, undo, aRow } = await armMerge();
+          line(result, "B1");
+          await flush(result);
+          vi.clearAllMocks();
+          const { read, pending } = await mergeWithReadHeld(result, undo);
+          makeStale();
+          await act(async () => {
+            read.resolve(aRow());
+            await pending;
+          });
+
+          expectNoWrite();
+          expect(result.current.currentConversationId).toBe(B_ID);
+          expect(contents(result.current.conversationHistory)).toEqual(["B1"]);
         });
 
         it("a load whose flush queues behind the merge runs after it", async () => {

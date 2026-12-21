@@ -1765,7 +1765,12 @@ export const useCompletion = () => {
             toast.error(MERGE_FAILED_TOAST);
             return;
           }
-          if (conversationGenRef.current !== undo.generation) return;
+          if (
+            conversationGenRef.current !== undo.generation ||
+            getActiveAutoRecording()?.id !== undo.recordingId
+          ) {
+            return;
+          }
 
           // The switch, in one synchronous block. bId is null when B has no line yet.
           const bId = currentConversationIdRef.current;
@@ -1773,18 +1778,27 @@ export const useCompletion = () => {
           window.dispatchEvent(new CustomEvent("conversationLoaded"));
           switched = true;
           currentConversationIdRef.current = aId;
-          // a.messages first: it holds a pair a detached A answer appended
-          // after the split, which neither of the others has.
+          // The union keeps every id, a.messages' own included (a pair a
+          // detached A answer appended after the split). Its order fixes only
+          // each id's position. Which copy a duplicate keeps is the map's call:
+          // the in-memory one (undo's, then the live one), as translation has
+          // no column.
+          const inMemory = new Map<string, ChatMessage>();
+          for (const m of [...conversationHistoryRef.current, ...undo.messages]) {
+            inMemory.set(m.id, m);
+          }
           const seen = new Set<string>();
           const history = [
             ...a.messages,
             ...undo.messages,
             ...conversationHistoryRef.current,
-          ].filter((m) => {
-            if (seen.has(m.id)) return false;
-            seen.add(m.id);
-            return true;
-          });
+          ]
+            .filter((m) => {
+              if (seen.has(m.id)) return false;
+              seen.add(m.id);
+              return true;
+            })
+            .map((m) => inMemory.get(m.id) ?? m);
           conversationHistoryRef.current = history;
           persistedMessageIdsRef.current = new Set([
             ...a.messages.map((m) => m.id),
