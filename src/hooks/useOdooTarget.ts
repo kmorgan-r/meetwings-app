@@ -44,6 +44,7 @@ import type {
   SelectedTarget,
   SelectedTargets,
 } from "@/types";
+import type { TargetsSnapshot } from "@/types/completion";
 import type {
   ContactPickerProps,
   PickerCacheState,
@@ -207,6 +208,7 @@ export function useOdooTarget({
   setIsPickerOpen,
   setTargetCount,
   onTargetsCleared,
+  onTargetsRestored,
 }: {
   meetingAssistMode: boolean;
   // Threaded through from useCompletion (see Files.tsx's isFilesPopoverOpen
@@ -228,6 +230,9 @@ export function useOdooTarget({
   // explicit clear-all). <Completion /> uses it to clear the per-meeting
   // Notion pick, which must not outlive the targets it was picked beside.
   onTargetsCleared?: () => void;
+  // Called when a merge puts a conversation's targets back, with the Notion
+  // pick that was taken beside them.
+  onTargetsRestored?: (notion: TargetsSnapshot["notion"]) => void;
 }): UseOdooTargetReturn {
   const [target, setTarget] = useState<SingleTarget | null>(null);
   const [cache, setCache] = useState<PickerCacheState>({ kind: "never-synced" });
@@ -297,6 +302,12 @@ export function useOdooTarget({
    * returns, and the trailing catch covers a throw from the reporting itself.
    */
   const clearingRef = useRef<Promise<void>>(Promise.resolve());
+  /**
+   * Counts restores only. `addTarget` cannot use `selectionToken` for this:
+   * manual picks bump that one, and they must not undo an add.
+   */
+  const restoreEpochRef = useRef(0);
+  const restoredRef = useRef<SelectedTargets>([]);
   /**
    * Its OWN token, not `selectionToken`.
    *
@@ -873,6 +884,58 @@ export function useOdooTarget({
     };
   }, [handleNewChat]);
 
+  /**
+   * A merge put conversation A back: its targets replace whatever B holds, on
+   * screen at once and in the database after any clear still pending.
+   */
+  const handleRestore = useCallback(
+    (event: Event) => {
+      const { targets: restored, notion } = (event as CustomEvent<TargetsSnapshot>).detail;
+      selectionToken.current += 1;
+      restoreEpochRef.current += 1;
+      restoredRef.current = restored;
+      const token = selectionToken.current;
+      const last = restored[restored.length - 1];
+      const next = last ? fromSelectedTarget(last) : null;
+      setTarget(next);
+      targetRef.current = next;
+      applyTargets(restored);
+      bumpEpoch();
+      onTargetsRestored?.(notion);
+      const previous = clearingRef.current;
+      clearingRef.current = (async () => {
+        try {
+          await previous;
+          if (token !== selectionToken.current) return;
+          const instance = await resolveInstance();
+          if (token !== selectionToken.current) return;
+          await clearTargets(instance);
+          if (token !== selectionToken.current) return;
+          for (const t of restored) {
+            const result = await addSelectedTarget(instance, t, null, Date.now());
+            if (token !== selectionToken.current) return;
+            if (!result.ok) {
+              throw odooError("ODOO_INTERNAL", "Could not save the selected target", {
+                reason: result.reason ?? "unknown",
+              });
+            }
+          }
+        } catch (err) {
+          if (token !== selectionToken.current) return;
+          if (isNotConfigured(err)) return;
+          const report = reportOdooError(err, "restore targets");
+          toast.error(`${report.code}: ${report.message}`);
+        }
+      })().catch((err) => console.error("Restoring targets failed:", err));
+    },
+    [applyTargets, bumpEpoch, resolveInstance, onTargetsRestored]
+  );
+
+  useEffect(() => {
+    window.addEventListener("conversationTargetsRestored", handleRestore);
+    return () => window.removeEventListener("conversationTargetsRestored", handleRestore);
+  }, [handleRestore]);
+
   const onSelect = useCallback(
     async (contact: OdooContact) => {
       selectionToken.current += 1;
@@ -1153,10 +1216,22 @@ export function useOdooTarget({
    */
   const addTarget = useCallback(
     async (t: SelectedTarget): Promise<{ ok: boolean; reason?: "cap" }> => {
+      // A restore after this call means `t` was picked for the other
+      // conversation, unless the restored list holds it too.
+      const epochAtCall = restoreEpochRef.current;
+      const restoredSince = () => restoreEpochRef.current !== epochAtCall;
       try {
         await clearingRef.current;
         const instance = await resolveInstance();
+        if (restoredSince()) return { ok: false };
         const result = await addSelectedTarget(instance, t, null, Date.now());
+        if (
+          restoredSince() &&
+          !restoredRef.current.some((x) => x.model === t.model && x.resId === t.resId)
+        ) {
+          await removeSelectedTarget(instance, t.model, t.resId);
+          return { ok: false };
+        }
         if (result.ok) {
           applyTargets((prev) => {
             const existingIndex = prev.findIndex(

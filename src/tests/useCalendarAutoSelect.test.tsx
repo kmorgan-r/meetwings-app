@@ -284,6 +284,7 @@ describe("useCalendarAutoSelect", () => {
   it.each<[string, () => void]>([
     ["a new conversation starts", () => window.dispatchEvent(new CustomEvent("newConversationStarted"))],
     ["the user clears the targets", () => window.dispatchEvent(new CustomEvent("odooTargetsCleared"))],
+    ["a merge restores the targets", () => window.dispatchEvent(new CustomEvent("conversationTargetsRestored"))],
     [
       "the Odoo instance changes",
       () => {
@@ -306,6 +307,21 @@ describe("useCalendarAutoSelect", () => {
     await settle();
     expect(addTarget).toHaveBeenCalledTimes(1);
     expect(logged()).toContain("autoselect stop targets-changed");
+  });
+
+  it("adds nothing when the targets are restored during the calendar call", async () => {
+    const parked = deferred<ReturnType<typeof meetingWith>>();
+    fetchCurrentMeetings.mockImplementationOnce(() => parked.promise);
+    const { addTarget, onCreateContact } = setup();
+
+    await captureStarts();
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("conversationTargetsRestored"));
+      parked.resolve(meetingWith(AT_CFO, NEW_A));
+    });
+    await settle();
+    expect(addTarget).not.toHaveBeenCalled();
+    expect(onCreateContact).not.toHaveBeenCalled();
   });
 
   it("writes nothing when a new conversation starts during the calendar call", async () => {
@@ -448,6 +464,7 @@ describe("useCalendarAutoSelect when capture starts before the contact cache is 
   it.each<[string, () => void]>([
     ["a new conversation starts", () => window.dispatchEvent(new CustomEvent("newConversationStarted"))],
     ["the user clears the targets", () => window.dispatchEvent(new CustomEvent("odooTargetsCleared"))],
+    ["a merge restores the targets", () => window.dispatchEvent(new CustomEvent("conversationTargetsRestored"))],
     ["the meeting is over", () => window.dispatchEvent(new CustomEvent("meetingOver"))],
     [
       "the Odoo instance changes",

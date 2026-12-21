@@ -21,6 +21,8 @@ export interface UseNotionPickReturn {
   handTouchesRef: RefObject<number>;
   toggle: () => void;
   clear: () => void;
+  /** Puts back an earlier pick; counts as a touch, so a late autoTick is dropped. */
+  restore: (picked: boolean, source: NotionPickSource) => void;
   /**
    * Tick from the calendar: a no-op once Notion is ticked, or after any hand
    * touch since the caller captured `touchesAtStart`.
@@ -77,6 +79,14 @@ export function useNotionPick(): UseNotionPickReturn {
     set(false, "hand");
   }, [set]);
 
+  const restore = useCallback(
+    (next: boolean, nextSource: NotionPickSource) => {
+      handTouchesRef.current += 1;
+      set(next, nextSource);
+    },
+    [set]
+  );
+
   const autoTick = useCallback(
     (touchesAtStart: number) => {
       if (pickedRef.current || handTouchesRef.current !== touchesAtStart) return;
@@ -97,6 +107,7 @@ export function useNotionPick(): UseNotionPickReturn {
     handTouchesRef,
     toggle,
     clear,
+    restore,
     autoTick,
     autoUntick,
   };
