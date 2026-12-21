@@ -1633,7 +1633,8 @@ export const useCompletion = () => {
     setConversationTranscriptStart(meetingTranscript.length);
     const switching = currentConversationIdRef.current !== conversation.id;
     currentConversationIdRef.current = conversation.id;
-    conversationGenRef.current += 1;
+    // A reload of the same id keeps a save in flight for it on the full path.
+    if (switching) conversationGenRef.current += 1;
     if (!wasMeetingCaptureActiveRef.current) meetingOpenRef.current = false;
     syncMeetingKey();
     conversationHistoryRef.current = conversation.messages; // Update ref immediately

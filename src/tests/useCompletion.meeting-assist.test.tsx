@@ -2107,6 +2107,62 @@ describe("useCompletion meeting assist mode", () => {
       expect(result.current.conversationHistory).toEqual([]);
     });
 
+    // Submit, then a load lands while the answer's full save is in flight,
+    // then the save resolves. The row read for the load predates the pair.
+    async function loadDuringAnswerSave(loaded: ChatConversation) {
+      enableProviderGate();
+      mockStreamedResponse("Answer");
+      const { result } = render();
+      const save = deferred<never>();
+      vi.mocked(saveConversation).mockReturnValueOnce(save.promise);
+
+      let submitted!: Promise<void>;
+      await act(async () => {
+        submitted = result.current.submit("Question");
+      });
+      await waitFor(() =>
+        expect(saveConversation).toHaveBeenCalledWith(
+          expect.objectContaining({ id: "conversation-1" })
+        )
+      );
+      await act(async () => {
+        await result.current.loadConversation(loaded);
+      });
+      await act(async () => {
+        save.resolve(undefined as never);
+        await submitted;
+      });
+      return result;
+    }
+
+    it("a load of the same conversation during an answer's full save keeps the pair", async () => {
+      const result = await loadDuringAnswerSave(EXISTING_CONVERSATION);
+
+      expect(result.current.currentConversationId).toBe("conversation-1");
+      expect(contents(result.current.conversationHistory)).toEqual(["Question", "Answer"]);
+
+      mockStreamedResponse("Second answer");
+      await act(async () => {
+        await result.current.submit("Again");
+      });
+      const last = vi.mocked(saveConversation).mock.calls.at(-1)![0];
+      expect(last.id).toBe("conversation-1");
+      expect(contents(last.messages)).toEqual(["Question", "Answer", "Again", "Second answer"]);
+    });
+
+    it("a load of another conversation during an answer's full save leaves it out", async () => {
+      const result = await loadDuringAnswerSave({
+        id: "chat-c",
+        title: "Other",
+        messages: [{ id: "c1", role: "user", content: "C1", timestamp: 9 }],
+        createdAt: 9,
+        updatedAt: 9,
+      });
+
+      expect(result.current.currentConversationId).toBe("chat-c");
+      expect(contents(result.current.conversationHistory)).toEqual(["C1"]);
+    });
+
     it("a normal answer still full-saves and marks its conversation active", async () => {
       enableProviderGate();
       mockStreamedResponse("Answer");
