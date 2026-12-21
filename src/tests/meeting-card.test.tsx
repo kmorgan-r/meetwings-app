@@ -39,11 +39,13 @@ import {
   autoRecordingStopped,
   cardHeight,
   getMeetingCard,
+  NEW_MEETING_CARD_MS,
   resetMeetingCardsForTests,
   setAmberError,
   setCardEvent,
   showAmber,
   setOfferState,
+  showNewMeetingCard,
   showOffer,
   showStopNotice,
   subscribeToMeetingCard,
@@ -404,6 +406,18 @@ describe("useMeetingCardHost", () => {
     expect(h.invoke).toHaveBeenCalledWith("reveal_overlay");
   });
 
+  it("a new-meeting card reveals the window without taking focus", () => {
+    render(<input aria-label="draft" />);
+    const input = screen.getByLabelText("draft");
+    input.focus();
+    renderHook(() => useMeetingCardHost("icon-only"));
+    render(<Harness />);
+    run(() => showNewMeetingCard(1, () => {}));
+    expect(h.invoke).toHaveBeenCalledWith("reveal_overlay");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(document.activeElement).toBe(input);
+  });
+
   it("a new amber episode re-reveals; an error update on the same episode does not", () => {
     renderHook(() => useMeetingCardHost("icon-only"));
     run(() => showAmber({ variant: "reconnect", episode: 1 }));
@@ -481,5 +495,59 @@ describe("MeetingCard: auto-record offer", () => {
     expect(px()).toBe(`${cardHeight(getMeetingCard(), true)}px`);
     run(() => setOfferState({ busy: false, error: "x" }));
     expect(px()).toBe(`${cardHeight(getMeetingCard(), true)}px`);
+  });
+});
+
+describe("MeetingCard: new meeting", () => {
+  const show = (onSame = vi.fn()) => {
+    render(<Harness />);
+    run(() => showNewMeetingCard(1, onSame));
+    return onSame;
+  };
+
+  it("is a labelled dialog with the exact copy, at the store's height", () => {
+    for (const compact of [false, true]) {
+      const { unmount } = render(<Harness compact={compact} />);
+      run(() => showNewMeetingCard(1, () => {}));
+      const root = screen.getByRole("dialog", { name: "New meeting?" });
+      expect(root.getAttribute("data-kind")).toBe("new-meeting");
+      expect(screen.getByText("Recording this as a new meeting.")).toBeTruthy();
+      expect(root.style.height).toBe(`${cardHeight(getMeetingCard(), compact)}px`);
+      unmount();
+      resetMeetingCardsForTests();
+    }
+  });
+
+  it("Same meeting calls onSame and clears the card", () => {
+    const onSame = show();
+    fireEvent.click(screen.getByRole("button", { name: "Same meeting" }));
+    expect(onSame).toHaveBeenCalledTimes(1);
+    expect(getMeetingCard()).toBeNull();
+  });
+
+  it("New meeting clears the card without calling onSame", () => {
+    const onSame = show();
+    fireEvent.click(screen.getByRole("button", { name: "New meeting" }));
+    expect(onSame).not.toHaveBeenCalled();
+    expect(getMeetingCard()).toBeNull();
+  });
+
+  it("hovering holds the card", () => {
+    show();
+    fireEvent.mouseEnter(screen.getByTestId("meeting-card"));
+    tick(NEW_MEETING_CARD_MS + 1);
+    expect(getMeetingCard()?.kind).toBe("new-meeting");
+    fireEvent.mouseLeave(screen.getByTestId("meeting-card"));
+    tick(NEW_MEETING_CARD_MS);
+    expect(getMeetingCard()).toBeNull();
+  });
+
+  it("unmounting while hovered releases the hold", () => {
+    const { unmount } = render(<Harness />);
+    run(() => showNewMeetingCard(1, () => {}));
+    fireEvent.mouseEnter(screen.getByTestId("meeting-card"));
+    unmount();
+    tick(NEW_MEETING_CARD_MS);
+    expect(getMeetingCard()).toBeNull();
   });
 });
