@@ -60,10 +60,11 @@ Four places treat a new call as the old one:
 
 1. **Split at once; "Same meeting" undoes it. Picked by the owner.** At the call start, do what the app already
    does for a new call: a fresh conversation, contact cleared. The card stays up 30 s. Ignoring it, the common
-   case, runs only code that exists today. New code is limited to the undo: remember the previous conversation and
-   contact at the split, and on "Same meeting" move the new call's lines back and restore the contact. Cost: the
-   undo must move messages that may already be saved (the transcript autosaves every 4 lines,
-   `MEETING_TRANSCRIPT_AUTOSAVE_INTERVAL`).
+   case, costs one decision and one `startNewConversation()` before the mic opens. Most of the new code is the
+   undo: remember the previous conversation and contact at the split, and on "Same meeting" move the new call's
+   lines back and restore the contact. Cost: the undo must move messages that may already be saved (the
+   transcript autosaves every 4 lines, `MEETING_TRANSCRIPT_AUTOSAVE_INTERVAL`), while the new call keeps
+   recording.
 2. **Keep it in the old meeting; split when the timer runs out.** "Same meeting" costs nothing, but every
    unanswered card, the common case, needs a retroactive split: pull lines (maybe already saved) out of the old
    conversation, and in the grace case cut a recording that never stopped. Rejected: the hard work sits in the
@@ -110,12 +111,26 @@ queued `meeting-ended` can slip between the split and the start.
   appended to. "Would be appended to" must be the **same test** the capture-edge rollover in `useCompletion`
   uses: a meeting line (an entry with `audioSource`) within `NEW_CONVERSATION_GAP_MS` of now. Extract that test
   into one helper that both use, and pass it to the hook as an option (as `startNewConversation` is passed today),
-  so the two can never disagree. The ended call to compare against is the last call that the grace stopped:
-  record `{ endedAt, endedProcess }` when `graceStop` runs. With no such record, keep today's behaviour.
+  so the two can never disagree. The ended call to compare against is the current conversation itself:
+  `endedAt` is its last meeting line (the same helper gives it), and `endedProcess` is the process of the
+  detected call whose recording last ended, however it ended (the grace, the pill's Stop, a hand close during
+  the grace). When the conversation was recorded only by hand, `endedProcess` is unknown and the decision rests
+  on the calendar. This closes the hand-stop hole: a user who presses Stop on the pill right after hanging up
+  leaves no grace running, and B must still not inherit A's contact.
   On `new` or `unknown`, call `startNewConversation()` before the mic opens. The rollover effect then finds an
-  empty conversation and does nothing.
+  empty conversation and does not append to it. It still fires `meetingCaptureStarted`, so calendar
+  auto-select and the Google snapshot read run for B. That is right for a new meeting, and the merge in 5.4 has
+  to override it.
+- **The calendar never holds the mic.** The gap path must not wait up to `SAME_CALL_READ_TIMEOUT_MS` for a
+  calendar read before B's mic opens, or B's first seconds are lost. Read the calendar when A's recording ends
+  (the read covers ±`QUERY_WINDOW_MS`, 15 min, so it covers B's start) for A's calendar source, and reuse it.
+  If that read is not back, failed, or was for the other source, the decision treats the calendar as
+  unreadable. (If the processes differ the result is `new` by process anyway.)
 - **Only when the call will actually record.** Split in the gap only when `decideOnDetected` would open the mic
   (`start-meeting`). A detection that auto-record ignores (off, busy, mic already open) must not split anything.
+  The split's own awaits (the flush inside `startNewConversation`) come between that decision and
+  `setEnableVAD(true)`, so the decision is made again after them: `vadOpen` must be read after the last await
+  (see the comment at its read in `handleDetected`), or the hook claims a mic the user opened meanwhile.
   The in-grace path already stops and resets before `handleDetected`; it keeps doing so.
 - **Hand-opened mics are untouched.** The capture-edge rollover keeps its 60-second rule for any capture this
   hook did not start, with no card.
@@ -148,26 +163,52 @@ Recording this as a new meeting.
 
 ### 5.4 "Same meeting"
 
-At the split, take an undo snapshot: A's conversation id (after the flush that `startNewConversation` does, so a
-conversation whose first lines were never saved still has an id) and A's Odoo selected targets. Hold it in the
-store or hook until the card resolves.
+At the split, take an undo snapshot of everything the split clears:
 
-On "Same meeting", in one op on the auto-record chain:
+- A's conversation id (after the flush that `startNewConversation` does, so a conversation whose first lines
+  were never saved still has an id);
+- A's conversation transcript start (`conversationTranscriptStartRef`), so the overlay can show A's lines again;
+- A's Odoo selected targets;
+- A's Notion pick and its source (a person or the calendar). The split clears it through
+  `newConversationStarted` → `handleNewChat` → `onTargetsCleared` → `notionPick.clear`
+  (`useOdooTarget.ts`, `pages/app/components/completion/index.tsx`).
+
+Hold it in the store or hook until the card resolves.
+
+**B keeps recording during the merge.** Transcript autosaves run on `queueConversationWrite` and read
+`currentConversationIdRef` when they run, `saveConversation` re-creates a conversation that no longer exists,
+and a Meeting Assist answer in flight has already captured B's id and saves to it, then sets the current
+conversation back to B (`useCompletion.ts`, around `handleSubmit`'s save). The auto-record chain orders capture
+commands only and does not stop any of this. So the merge runs **on the conversation write queue**, and points
+the conversation refs at A **before its first await**: every write queued after that lands in A. An AI answer
+in flight for B saves to A instead, or is dropped, and must not switch the current conversation back to B.
+
+On "Same meeting", as one job on that queue:
 
 1. Check the snapshot is still current: B is still the active auto-recording and A still exists. Otherwise
    dismiss and do nothing.
-2. Flush B's unsaved transcript lines.
-3. Move B's rows to A in the database: `messages`, and every other table keyed by `conversation_id` that B can
-   have rows in by now (inventory below). Delete what has no meaning under A, such as B's calendar snapshot.
-4. Delete B's conversation.
-5. Load A as the current conversation, with B's lines in it. Use the `loadConversation` switch, but do **not**
-   summarize B on the way out: it is about to be deleted.
-6. Restore A's Odoo targets. `useOdooTarget` has no restore today; add one on the same window-event bus it
-   already uses for `newConversationStarted`.
-7. Dismiss the card.
+2. Point the conversation refs at A, with A's transcript start, so the overlay shows A's and B's lines.
+3. Save B's unsaved lines into A.
+4. Move B's saved rows to A in the database: `messages`, and every other table keyed by `conversation_id` that
+   B can have rows in by now (inventory below). Delete what has no meaning under A, such as B's calendar
+   snapshot.
+5. Delete B's conversation, without summarizing it.
+6. Delete A's stored summary (`meeting_summaries`), so the next summary covers A and B. The split summarized A
+   alone, and the first saved summary wins (`meeting-summarizer.ts`). A summary of A still running from the
+   split must not save over the deletion. A title the user set by hand stays.
+7. Restore A's Odoo targets and A's Notion pick with its source, overriding whatever calendar auto-select set
+   for B. `useOdooTarget` has no restore today; add one on the same window-event bus it already uses for
+   `newConversationStarted`.
+8. Dismiss the card.
 
-On failure at any step, show a toast ("Couldn't merge into the previous meeting"), leave B as a new meeting,
-and dismiss the card.
+**Not `loadConversation`.** It moves the transcript start to the current length (the overlay would show none of
+A's or B's lines), clears the chat input (wiping what the user is typing), and fires `conversationLoaded`. The
+merge needs its own switch. Whether to drop a Google snapshot read still running for B, as
+`conversationLoaded` does, is the builder's call; B's snapshot is deleted in step 4 either way.
+
+On failure at any step, show a toast ("Couldn't merge into the previous meeting") and dismiss the card. If the
+refs already point at A, finish moving what can be moved rather than leave B's lines split across two
+conversations; the builder decides how to make the moves safe to retry.
 
 **Notes stay per recording.** A's recording already stopped and queued its own Odoo/Notion row. B's row is cut
 when B stops, keyed by the conversation current at that moment, which is A after a merge. The result is two notes
@@ -195,11 +236,16 @@ deletes each.
 - The card reveals a hidden overlay, as the offer card does.
 - The copy in 5.3.
 - On "Same meeting", the pill's clock keeps B's start rather than going back to A's.
+- The gap check covers B whatever recorded A, including a pill Stop or a hand-opened mic (5.2).
+- The calendar is read when A ends and reused, so it never delays B's mic (5.2).
+- "Same meeting" restores the Notion pick with the Odoo targets (5.4).
+- After a merge, A's summary is rebuilt to cover both calls (5.4).
 
 ## 7. Left to the builder
 
 - Exactly where in `onDetected` / `handleDetected` the gap-path split sits, as long as it runs only for a
-  `start-meeting` decision and before the mic opens, and re-checks `mountedRef` after any await.
+  `start-meeting` decision and before the mic opens, re-checks `mountedRef` after every await, and reads
+  `vadOpen` after the last one.
 - How the undo snapshot reaches the card's button (store field or a registered callback, as `stopFn` is).
 - How `startNewConversation` hands back A's id after its flush (a return value is fine).
 - The name and shape of the new card kind and the target-restore event.
@@ -216,6 +262,11 @@ The suite is Vitest under `src/tests`.
   - in the gap, the same three, plus no split when the conversation would not be appended to;
   - no split and no card when `decideOnDetected` does not start;
   - "Same meeting" runs the merge steps in order, and a failure leaves B new with a toast;
+  - a transcript autosave or an AI answer that lands during the merge ends up in A, and B is not re-created;
+  - after the merge the overlay transcript shows A's and B's lines, and the chat input is untouched;
+  - "Same meeting" restores the Notion pick and its source, and drops A's stored summary;
+  - a pill Stop right after hanging up, then an auto-recorded B in the gap, still splits;
+  - the gap path opens B's mic without waiting on a calendar read;
   - B's clock starts fresh after a gap-path split.
 - `useOdooTarget`: the restore puts back a snapshot taken before a new chat cleared it.
 - Existing tests that pin "in the grace with no calendar = same call" (`useMeetingAutoRecord.auto-stop`,
