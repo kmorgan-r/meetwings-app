@@ -12,6 +12,29 @@ import { sameCallId } from "@/lib/meeting-detect";
 
 export type StartedMode = "meeting" | "transcribing" | null;
 
+export type SameCallVerdict = "same" | "new" | "unknown";
+
+/**
+ * How the call that ended at `endedAt` relates to the one detected at `now`.
+ * Separated process ids are "new". An unreadable calendar, or no slot at
+ * either moment, is "unknown". Otherwise the same slot is "same", else "new".
+ */
+export function decideSameCall(s: {
+  endedProcess?: string;
+  process?: string;
+  events: CalendarEvent[] | null;
+  endedAt: number;
+  now: number;
+}): SameCallVerdict {
+  if (s.endedProcess && s.process && !sameCallId(s.endedProcess, s.process))
+    return "new";
+  if (s.events === null) return "unknown";
+  const ended = slotEventAt(s.events, s.endedAt)?.id ?? null;
+  const current = slotEventAt(s.events, s.now)?.id ?? null;
+  if (ended === null && current === null) return "unknown";
+  return ended === current ? "same" : "new";
+}
+
 /**
  * Whether a call re-detected at `now` is the SAME call that ended at `endedAt`.
  *
@@ -27,21 +50,11 @@ export type StartedMode = "meeting" | "transcribing" | null;
  *    event at either moment (or a shared none/none) counts as the same call,
  *    because a call that started outside its calendar slot has no slot to
  *    differ from.
+ *
+ * This boolean form treats decideSameCall's "unknown" as the same call.
  */
-export function isSameCall(s: {
-  endedProcess?: string;
-  process?: string;
-  events: CalendarEvent[] | null;
-  endedAt: number;
-  now: number;
-}): boolean {
-  if (s.endedProcess && s.process && !sameCallId(s.endedProcess, s.process))
-    return false;
-  if (s.events === null) return true;
-  return (
-    (slotEventAt(s.events, s.endedAt)?.id ?? null) ===
-    (slotEventAt(s.events, s.now)?.id ?? null)
-  );
+export function isSameCall(s: Parameters<typeof decideSameCall>[0]): boolean {
+  return decideSameCall(s) !== "new";
 }
 
 export type DetectedDecision =
