@@ -114,7 +114,12 @@ import {
   STOP_CONFIRM_ATTEMPTS,
   STOP_CONFIRM_INTERVAL_MS,
 } from "@/config/constants";
-import type { TranscriptEntry } from "@/types/completion";
+import type {
+  MergeUndo,
+  SplitSnapshot,
+  TargetsSnapshot,
+  TranscriptEntry,
+} from "@/types/completion";
 
 // Module-level so the reference is stable across renders.
 const EMPTY_TRANSCRIPT: TranscriptEntry[] = [];
@@ -247,6 +252,15 @@ type MountOptions = {
   strict?: boolean;
   enableVAD?: boolean;
   meetingAssistMode?: boolean;
+  /**
+   * Seeds `gap.endedAt`, which getMeetingGap returns as `{ endedAt }`. Not
+   * given: no getMeetingGap at all, as before the gap path.
+   */
+  gapEndedAt?: number | null;
+  /** startNewConversation's implementation. */
+  split?: () => Promise<SplitSnapshot | void>;
+  /** What getTargetsSnapshot returns until a split empties it. */
+  targets?: TargetsSnapshot | null;
 };
 
 /**
@@ -288,7 +302,31 @@ const mount = (audio: AudioFixture = makeAudio(), opts: MountOptions = {}) => {
     applyEnableVAD(value);
   });
 
-  const startNewConversation = vi.fn(async () => {});
+  // A as a real split hands it back. The default split empties the targets
+  // before it resolves, as the real split's newConversationStarted clear does.
+  const snapshot: SplitSnapshot = {
+    conversationId: "conv-a",
+    messages: [],
+    persistedIds: new Set(),
+    transcriptStart: 0,
+    generation: 1,
+  };
+  const targetsBox = { current: opts.targets ?? null };
+  const startNewConversation = vi.fn(
+    opts.split ??
+      (async (): Promise<SplitSnapshot | void> => {
+        targetsBox.current = { targets: [], notion: { picked: false, source: "hand" } };
+        return snapshot;
+      })
+  );
+  // Mutable, so A's own detection can run with no gap and B's inside one.
+  const gap = { endedAt: opts.gapEndedAt ?? null };
+  const getMeetingGap =
+    opts.gapEndedAt === undefined
+      ? undefined
+      : () => (gap.endedAt === null ? null : { endedAt: gap.endedAt });
+  const getTargetsSnapshot = () => targetsBox.current;
+  const mergeIntoConversation = vi.fn(async (_undo: MergeUndo) => {});
 
   const Probe = () => {
     const [systemAudio, setSystemAudio] = useState(audio);
@@ -318,6 +356,9 @@ const mount = (audio: AudioFixture = makeAudio(), opts: MountOptions = {}) => {
       flushUnsavedMeetingTranscript: flushTranscript,
       meetingTranscript: EMPTY_TRANSCRIPT,
       startNewConversation,
+      getMeetingGap,
+      getTargetsSnapshot,
+      mergeIntoConversation,
     });
     return null;
   };
@@ -345,6 +386,13 @@ const mount = (audio: AudioFixture = makeAudio(), opts: MountOptions = {}) => {
       return renderedVAD.filter((v, i) => i === 0 || v !== renderedVAD[i - 1]);
     },
     setEnableVAD,
+    startNewConversation,
+    /** What the default split resolves with. */
+    snapshot,
+    /** getMeetingGap's value; set `endedAt` to open or close the gap. */
+    gap,
+    targetsBox,
+    mergeIntoConversation,
     flushTranscript,
     unmount: () => view.unmount(),
     /** Swaps the audio object, the way a useSystemAudio re-render would. */

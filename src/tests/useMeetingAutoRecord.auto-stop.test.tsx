@@ -126,6 +126,7 @@ import {
 import {
   getActiveAutoRecording,
   getMeetingCard,
+  chooseSameMeeting,
   resetMeetingCardsForTests,
   stopActiveRecording,
 } from "@/lib/meeting-cards.store";
@@ -141,7 +142,12 @@ import {
   SAME_CALL_READ_TIMEOUT_MS as READ_TIMEOUT,
 } from "@/config/constants";
 import { takeRecordingStopCap } from "@/lib/recording-stop-cap";
-import type { TranscriptEntry } from "@/types/completion";
+import type {
+  MergeUndo,
+  SplitSnapshot,
+  TargetsSnapshot,
+  TranscriptEntry,
+} from "@/types/completion";
 
 const registered = (event: string) => listeners.get(event)?.size ?? 0;
 
@@ -255,6 +261,15 @@ type MountOptions = {
   meetingAssistMode?: boolean;
   /** Take the cap the way useMeetingLog does, after this hook (see Probe). */
   takeCap?: boolean;
+  /**
+   * Seeds `gap.endedAt`, which getMeetingGap returns as `{ endedAt }`. Not
+   * given: no getMeetingGap at all, as before the gap path.
+   */
+  gapEndedAt?: number | null;
+  /** startNewConversation's implementation. */
+  split?: () => Promise<SplitSnapshot | void>;
+  /** What getTargetsSnapshot returns until a split empties it. */
+  targets?: TargetsSnapshot | null;
 };
 
 /**
@@ -299,8 +314,31 @@ const mount = (audio: AudioFixture = makeAudio(), opts: MountOptions = {}) => {
     if (value === false) closeTimes.push(Date.now());
     applyEnableVAD(value);
   });
-  // Task 9 consumes this; kept in the harness so the file is the shared base.
-  const startNewConversation = vi.fn(async () => {});
+  // A as a real split hands it back. The default split empties the targets
+  // before it resolves, as the real split's newConversationStarted clear does.
+  const snapshot: SplitSnapshot = {
+    conversationId: "conv-a",
+    messages: [],
+    persistedIds: new Set(),
+    transcriptStart: 0,
+    generation: 1,
+  };
+  const targetsBox = { current: opts.targets ?? null };
+  const startNewConversation = vi.fn(
+    opts.split ??
+      (async (): Promise<SplitSnapshot | void> => {
+        targetsBox.current = { targets: [], notion: { picked: false, source: "hand" } };
+        return snapshot;
+      })
+  );
+  // Mutable, so A's own detection can run with no gap and B's inside one.
+  const gap = { endedAt: opts.gapEndedAt ?? null };
+  const getMeetingGap =
+    opts.gapEndedAt === undefined
+      ? undefined
+      : () => (gap.endedAt === null ? null : { endedAt: gap.endedAt });
+  const getTargetsSnapshot = () => targetsBox.current;
+  const mergeIntoConversation = vi.fn(async (_undo: MergeUndo) => {});
   let applyTranscript!: Dispatch<SetStateAction<TranscriptEntry[]>>;
   const entry = (audioSource: "microphone" | "system", n: number) =>
     ({
@@ -342,6 +380,9 @@ const mount = (audio: AudioFixture = makeAudio(), opts: MountOptions = {}) => {
       flushUnsavedMeetingTranscript: flushTranscript,
       meetingTranscript,
       startNewConversation,
+      getMeetingGap,
+      getTargetsSnapshot,
+      mergeIntoConversation,
     });
 
     // useMeetingLog stand-in, AFTER the hook as in <Completion />: its
@@ -390,6 +431,12 @@ const mount = (audio: AudioFixture = makeAudio(), opts: MountOptions = {}) => {
     setEnableVAD,
     closeTimes,
     startNewConversation,
+    /** What the default split resolves with. */
+    snapshot,
+    /** getMeetingGap's value; set `endedAt` to open or close the gap. */
+    gap,
+    targetsBox,
+    mergeIntoConversation,
     flushTranscript,
     /** What the useMeetingLog stand-in took, in order (`takeCap` only). */
     takenCaps,
@@ -1371,5 +1418,441 @@ describe("useMeetingAutoRecord - unmount flush", () => {
     h.unmount();
 
     expect(h.flushTranscript).not.toHaveBeenCalled();
+  });
+});
+
+describe("useMeetingAutoRecord - gap after a call", () => {
+  // B's detection always comes in with no grace running: A's mic was closed
+  // first, by the pill's Stop or by hand.
+  const TEAMS = "ms-teams.exe";
+  const ZOOM = "Zoom.exe";
+  const CHROME = "chrome.exe";
+
+  const person = (address: string) => ({
+    address,
+    name: null,
+    type: "required" as const,
+    isOrganizer: false,
+  });
+  const slot = (id: string, startMs: number, endMs: number) => ({
+    id,
+    subject: id,
+    startMs,
+    endMs,
+    isCancelled: false,
+    isAllDay: false,
+    ownResponse: "accepted",
+    participants: [person("a@x.com"), person("b@x.com")],
+    hasMeetLink: false,
+  });
+  /** One event over both moments: the calendar says "same". */
+  const oneSlot = () => {
+    const now = Date.now();
+    return { kind: "ok", events: [slot("e1", now - 60_000, now + 60_000)], ownAddress: null };
+  };
+  const neverRead = () => new Promise(() => {});
+
+  type RecordA = MountOptions & {
+    process?: string;
+    close?: "pill" | "hand";
+    /** The gap's start, set as A closes. Default: then. null: no gap. */
+    gapAt?: number | null;
+  };
+
+  /** Auto-records A with no gap, then closes it. A's last line opens the gap. */
+  const recordA = async ({ process = TEAMS, close = "pill", gapAt, ...opts }: RecordA = {}) => {
+    const h = mount(makeAudio(), { meetingAssistMode: true, gapEndedAt: null, ...opts });
+    await flush();
+    await fireActed("meeting-detected", { process });
+    await waitFor(() => expect(h.setEnableVAD).toHaveBeenCalledWith(true));
+    h.gap.endedAt = gapAt === undefined ? Date.now() : gapAt;
+    if (close === "pill") {
+      await act(async () => {
+        stopActiveRecording();
+      });
+    } else {
+      await h.setMicOpen(false);
+    }
+    return h;
+  };
+
+  /** A recorded by hand: no auto start, so no ended process. */
+  const recordAByHand = async () => {
+    const h = mount(makeAudio(), { meetingAssistMode: true, gapEndedAt: null });
+    await flush();
+    await h.setMicOpen(true);
+    h.gap.endedAt = Date.now();
+    await h.setMicOpen(false);
+    return h;
+  };
+
+  /** An auto-recorded A in its grace, with the gap already open. */
+  const graceA = async () => {
+    const h = mount(makeAudio(), { meetingAssistMode: true, gapEndedAt: null });
+    await flush();
+    await fireActed("meeting-detected", { process: TEAMS });
+    await waitFor(() => expect(h.setEnableVAD).toHaveBeenCalledWith(true));
+    h.gap.endedAt = Date.now();
+    await fireActed("meeting-ended");
+    await sleep(GRACE / 6);
+    return h;
+  };
+
+  /** B's detection, run to its end: nothing on the gap path waits on a timer. */
+  const detectB = async (process = TEAMS) => {
+    await act(async () => {
+      emit("meeting-detected", { process });
+      await sleep(0);
+    });
+  };
+
+  /** The read fired at A's close has landed. */
+  const readBack = () => sleep(5);
+
+  const newMeetingCardForB = () => ({
+    kind: "new-meeting",
+    recordingId: getActiveAutoRecording()!.id,
+  });
+
+  describe("verdicts", () => {
+    it("a pending calendar read is unknown: one split before the mic opens, and B's card", async () => {
+      mocks.fetchMeetings.mockImplementation(neverRead);
+      const h = await recordA({ close: "hand" });
+
+      await detectB();
+
+      expect(h.startNewConversation).toHaveBeenCalledTimes(1);
+      expect(h.setEnableVAD.mock.calls).toEqual([[true], [true]]);
+      expect(h.startNewConversation.mock.invocationCallOrder[0]).toBeLessThan(
+        h.setEnableVAD.mock.invocationCallOrder[1]
+      );
+      expect(getMeetingCard()).toEqual(newMeetingCardForB());
+    });
+
+    it("a finished read with the same event at both moments is same: no split, no card", async () => {
+      mocks.fetchMeetings.mockResolvedValue(oneSlot());
+      const h = await recordA();
+      await readBack();
+
+      await detectB();
+
+      expect(h.startNewConversation).not.toHaveBeenCalled();
+      expect(h.setEnableVAD.mock.calls).toEqual([[true], [false], [true]]);
+      expect(getMeetingCard()?.kind).toBe("recording");
+    });
+
+    it("a finished read with different events is new: a split and no card", async () => {
+      const endedAt = Date.now() - 1_000;
+      mocks.fetchMeetings.mockResolvedValue({
+        kind: "ok",
+        events: [
+          slot("e1", endedAt - 60_000, endedAt + 500),
+          slot("e2", endedAt + 500, endedAt + 60_000),
+        ],
+        ownAddress: null,
+      });
+      const h = await recordA({ gapAt: endedAt });
+      await readBack();
+
+      await detectB();
+
+      expect(h.startNewConversation).toHaveBeenCalledTimes(1);
+      expect(h.setEnableVAD.mock.calls).toEqual([[true], [false], [true]]);
+      expect(getMeetingCard()?.kind).toBe("recording");
+    });
+
+    it("a Teams A and a Chrome B are new by process: a split and no card", async () => {
+      const h = await recordA();
+
+      await detectB(CHROME);
+
+      expect(h.startNewConversation).toHaveBeenCalledTimes(1);
+      expect(getMeetingCard()?.kind).toBe("recording");
+    });
+
+    it("a hand-recorded A has no ended process: the Outlook read decides", async () => {
+      mocks.fetchMeetings.mockResolvedValue(oneSlot());
+      const h = await recordAByHand();
+      await readBack();
+
+      // Zoom's process cannot differ from none, so the shared slot says same.
+      await detectB(ZOOM);
+
+      expect(mocks.fetchMeetings).toHaveBeenCalledTimes(1);
+      expect(mocks.fetchGoogle).not.toHaveBeenCalled();
+      expect(h.startNewConversation).not.toHaveBeenCalled();
+      expect(h.setEnableVAD.mock.calls).toEqual([[true]]);
+    });
+
+    it("a hand-recorded A and a gated B are unknown: the Outlook read is not B's source", async () => {
+      mocks.fetchMeetings.mockResolvedValue(oneSlot());
+      const h = await recordAByHand();
+      await readBack();
+
+      await detectB(CHROME);
+
+      expect(mocks.fetchGoogle).not.toHaveBeenCalled();
+      expect(h.startNewConversation).toHaveBeenCalledTimes(1);
+      expect(getMeetingCard()).toEqual(newMeetingCardForB());
+    });
+  });
+
+  describe("what the decision reads", () => {
+    it("the ended process is A's, not the one B's detection left in lastProcessRef", async () => {
+      // The calendar alone says same: only A's process makes this new.
+      mocks.fetchMeetings.mockResolvedValue(oneSlot());
+      const h = await recordA();
+      await readBack();
+
+      await detectB(ZOOM);
+
+      expect(h.startNewConversation).toHaveBeenCalledTimes(1);
+      expect(getMeetingCard()?.kind).toBe("recording");
+    });
+
+    it.each(["conversationLoaded", "newConversationStarted"])(
+      "an ended call cleared by %s leaves the card, not a silent new",
+      async (event) => {
+        const h = await recordA();
+        act(() => {
+          window.dispatchEvent(new CustomEvent(event));
+        });
+
+        await detectB(CHROME);
+
+        expect(h.startNewConversation).toHaveBeenCalledTimes(1);
+        expect(getMeetingCard()).toEqual(newMeetingCardForB());
+      }
+    );
+
+    it("B's mic opens without waiting for a read that never resolves", async () => {
+      mocks.fetchMeetings.mockImplementation(neverRead);
+      const h = await recordA();
+
+      const detectAt = Date.now();
+      await detectB();
+
+      expect(h.setEnableVAD.mock.calls).toEqual([[true], [false], [true]]);
+      expect(Date.now() - detectAt).toBeLessThan(READ_TIMEOUT);
+    });
+  });
+
+  describe("no gap check", () => {
+    it.each([
+      ["the option is absent", { gapEndedAt: undefined }],
+      ["gapEndedAt is null", {}],
+    ])("with no gap (%s), nothing splits", async (_, opts: MountOptions) => {
+      const h = await recordA({ ...opts, gapAt: null });
+
+      await detectB(CHROME);
+
+      expect(h.startNewConversation).not.toHaveBeenCalled();
+      expect(h.setEnableVAD.mock.calls).toEqual([[true], [false], [true]]);
+      expect(getMeetingCard()?.kind).toBe("recording");
+    });
+
+    it.each([
+      ["the same call", TEAMS, [], [[true]]],
+      ["a new call", ZOOM, [[]], [[true], [false], [true]]],
+    ])(
+      "with a grace running, %s keeps today's result and shows no card",
+      async (_, processB, splits, vad) => {
+        const h = await graceA();
+
+        await fireActed("meeting-detected", { process: processB });
+        await settle(GRACE * 2);
+
+        // The in-grace reset takes no requireSaved: it is not the gap's split.
+        expect(h.startNewConversation.mock.calls).toEqual(splits);
+        expect(h.setEnableVAD.mock.calls).toEqual(vad);
+        expect(getMeetingCard()?.kind).toBe("recording");
+      }
+    );
+
+    it("a grace cancelled during its calendar read falls through with the gap check", async () => {
+      const reads: Array<(v: unknown) => void> = [];
+      mocks.fetchMeetings.mockImplementation(() => new Promise((r) => reads.push(r)));
+      const h = mount(makeAudio(), { meetingAssistMode: true, gapEndedAt: null });
+      await flush();
+      await h.setMicOpen(true); // by hand: no ended process, so the in-grace read runs
+      await fireActed("meeting-ended");
+      await fireActed("meeting-detected", { process: TEAMS });
+      expect(reads).toHaveLength(1);
+
+      h.gap.endedAt = Date.now();
+      await h.setMicOpen(false); // a hand close cancels the grace mid-read
+      await act(async () => {
+        reads[0]({ kind: "absent" });
+        await sleep(0);
+      });
+
+      expect(h.startNewConversation).toHaveBeenCalledWith({ requireSaved: true });
+      expect(h.setEnableVAD.mock.calls).toEqual([[true]]);
+      expect(getMeetingCard()).toEqual(newMeetingCardForB());
+    });
+
+    it("an in-grace new call whose reset rejects makes no second split and no card", async () => {
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const h = await graceA();
+        h.startNewConversation.mockRejectedValueOnce(new Error("reset boom"));
+
+        await fireActed("meeting-detected", { process: ZOOM });
+        await waitFor(() =>
+          expect(h.setEnableVAD.mock.calls).toEqual([[true], [false], [true]])
+        );
+
+        expect(h.startNewConversation).toHaveBeenCalledTimes(1);
+        expect(getMeetingCard()?.kind).toBe("recording");
+      } finally {
+        errSpy.mockRestore();
+      }
+    });
+
+    it.each([
+      ["auto-record is off", () => fireActed("meeting-detection-setting-changed", { enabled: false })],
+      ["the mic is already open", (h: ReturnType<typeof mount>) => h.setMicOpen(true)],
+    ])("a detection that will not start (%s) neither splits nor shows a card", async (_, before) => {
+      const h = await recordA();
+      await before(h);
+
+      await detectB(CHROME);
+
+      expect(h.startNewConversation).not.toHaveBeenCalled();
+      expect(getMeetingCard()?.kind).not.toBe("new-meeting");
+    });
+
+    it("a hand-opened mic in the gap neither splits nor shows a card", async () => {
+      const h = await recordA();
+
+      await h.setMicOpen(true);
+      await sleep(0);
+
+      expect(h.startNewConversation).not.toHaveBeenCalled();
+      expect(getMeetingCard()).toBeNull();
+    });
+  });
+
+  describe("a split still in progress", () => {
+    it.each([
+      ["the user opens the mic", (h: ReturnType<typeof mount>) => h.setMicOpen(true)],
+      ["auto-record goes off", () => fireActed("meeting-detection-setting-changed", { enabled: false })],
+      ["the hook unmounts", (h: ReturnType<typeof mount>) => h.unmount()],
+    ])("when %s, no mic is claimed and no card shows", async (_, interrupt) => {
+      let resolveSplit: (s: SplitSnapshot) => void = () => {};
+      const h = await recordA({
+        split: () => new Promise((r) => (resolveSplit = r)),
+      });
+      await detectB(); // the default read ("absent") is unknown
+      expect(h.startNewConversation).toHaveBeenCalledTimes(1);
+
+      await interrupt(h);
+      await act(async () => {
+        resolveSplit(h.snapshot);
+        await sleep(0);
+      });
+
+      expect(h.setEnableVAD.mock.calls).toEqual([[true], [false]]);
+      expect(getActiveAutoRecording()).toBeNull();
+      expect(getMeetingCard()).toBeNull();
+      chooseSameMeeting();
+      expect(h.mergeIntoConversation).not.toHaveBeenCalled();
+    });
+
+    it("a rejected split still opens B's mic, sends meetingOver and shows no card", async () => {
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const over = vi.fn();
+      window.addEventListener("meetingOver", over);
+      try {
+        const h = await recordA({
+          split: async () => {
+            throw new Error("flush boom");
+          },
+        });
+
+        await detectB();
+
+        expect(h.setEnableVAD.mock.calls).toEqual([[true], [false], [true]]);
+        expect(over).toHaveBeenCalledTimes(1);
+        expect(errSpy).toHaveBeenCalledWith(
+          "New-call conversation reset failed:",
+          expect.any(Error)
+        );
+        expect(getMeetingCard()?.kind).toBe("recording");
+      } finally {
+        window.removeEventListener("meetingOver", over);
+        errSpy.mockRestore();
+      }
+    });
+
+    it("the split asks for A's lines to be saved", async () => {
+      const h = await recordA();
+
+      await detectB();
+
+      expect(h.startNewConversation).toHaveBeenCalledWith({ requireSaved: true });
+    });
+  });
+
+  describe("after the split", () => {
+    it("the pill's Stop right after hanging up, then an auto-recorded B, still splits", async () => {
+      const h = await recordA({ close: "pill" });
+
+      await detectB();
+
+      expect(h.startNewConversation).toHaveBeenCalledTimes(1);
+      expect(getMeetingCard()).toEqual(newMeetingCardForB());
+    });
+
+    it("B's clock starts fresh inside the quiet window of A's auto stop", async () => {
+      const h = mount(makeAudio(), { meetingAssistMode: true, gapEndedAt: null });
+      await flush();
+      await fireActed("meeting-detected", { process: TEAMS });
+      await waitFor(() => expect(h.setEnableVAD).toHaveBeenCalledWith(true));
+      const startedA = getActiveAutoRecording()!.startedAt;
+      h.gap.endedAt = Date.now();
+      await fireActed("meeting-ended");
+      await stopped(h); // the grace's auto stop opens the quiet window
+      await drainStopConfirm();
+
+      const detectAt = Date.now();
+      await detectB();
+
+      expect(h.startNewConversation).toHaveBeenCalledTimes(1);
+      expect(detectAt).toBeGreaterThan(startedA);
+      expect(getActiveAutoRecording()!.startedAt).toBeGreaterThanOrEqual(detectAt);
+    });
+
+    it("Same meeting merges A's snapshot, B's recording id and the targets taken before the split", async () => {
+      const targets: TargetsSnapshot = {
+        targets: [{ model: "res.partner", resId: 7, name: "Ada" }],
+        notion: { picked: true, source: "hand" },
+      };
+      const h = await recordA({ targets });
+      await detectB();
+      const idB = getActiveAutoRecording()!.id;
+      expect(h.targetsBox.current).not.toEqual(targets); // the split emptied it
+
+      chooseSameMeeting();
+
+      expect(h.mergeIntoConversation).toHaveBeenCalledTimes(1);
+      expect(h.mergeIntoConversation).toHaveBeenCalledWith({
+        ...h.snapshot,
+        targets,
+        recordingId: idB,
+      });
+    });
+
+    it("unmounting with the card up clears it, and Same meeting then calls nothing", async () => {
+      const h = await recordA();
+      await detectB();
+      expect(getMeetingCard()?.kind).toBe("new-meeting");
+
+      h.unmount();
+
+      expect(getMeetingCard()).toBeNull();
+      chooseSameMeeting();
+      expect(h.mergeIntoConversation).not.toHaveBeenCalled();
+    });
   });
 });

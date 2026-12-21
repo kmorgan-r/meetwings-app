@@ -10,6 +10,15 @@ async function renderCompletion(setup: { notion: boolean | null; odoo: string | 
   vi.resetModules();
   const pickerSpy = vi.fn();
   const toggle = vi.fn();
+  const restore = vi.fn();
+  const autoRecord = vi.fn();
+  const targetsRef = { current: [{ model: "res.partner", resId: 7, name: "Ada" }] };
+  const odooTarget = vi.fn((_opts: { onTargetsRestored?: (n: unknown) => void }) => ({
+    targetsRef,
+    addTarget: vi.fn(),
+    onCreateContact: vi.fn(),
+    pickerProps: { contactName: null, cache: { kind: "never-synced" }, targets: [] },
+  }));
 
   vi.doMock("@/hooks", () => ({
     useToolbarLifecycle: () => ({ escStep: vi.fn() }),
@@ -30,10 +39,13 @@ async function renderCompletion(setup: { notion: boolean | null; odoo: string | 
       setIsFilesPopoverOpen: vi.fn(),
       setTargetCount: vi.fn(),
       setCalendarBlockPresent: vi.fn(),
+      startNewConversation: vi.fn(),
+      getMeetingGap: vi.fn(),
+      mergeIntoConversation: vi.fn(),
     }),
     useQuickActions: () => ({}),
     usePillRecordAction: vi.fn(),
-    useMeetingAutoRecord: vi.fn(),
+    useMeetingAutoRecord: autoRecord,
     useNotionPick: () => ({
       picked: true,
       pickedRef: { current: true },
@@ -41,15 +53,11 @@ async function renderCompletion(setup: { notion: boolean | null; odoo: string | 
       handTouchesRef: { current: 0 },
       toggle,
       clear: vi.fn(),
+      restore,
       autoTick: vi.fn(),
       autoUntick: vi.fn(),
     }),
-    useOdooTarget: () => ({
-      targetsRef: { current: [] },
-      addTarget: vi.fn(),
-      onCreateContact: vi.fn(),
-      pickerProps: { contactName: null, cache: { kind: "never-synced" }, targets: [] },
-    }),
+    useOdooTarget: odooTarget,
     useCalendarProposal: () => ({ present: false, state: { kind: "no-meeting" }, onPickCandidate: vi.fn(), onRetry: vi.fn() }),
     useCalendarAutoSelect: vi.fn(),
     useGoogleMeetingCapture: vi.fn(),
@@ -88,7 +96,7 @@ async function renderCompletion(setup: { notion: boolean | null; odoo: string | 
 
   const { Completion } = await import("@/pages/app/components/completion");
   render(<Completion isHidden={false} systemAudio={{ capturing: false } as any} />);
-  return { pickerSpy, toggle };
+  return { pickerSpy, toggle, restore, autoRecord, odooTarget };
 }
 
 describe("<Completion /> and the Notion picker row", () => {
@@ -125,5 +133,31 @@ describe("<Completion /> and the Notion picker row", () => {
     const loading = await renderCompletion({ notion: null, odoo: null });
     expect(loading.pickerSpy).toHaveBeenCalled();
     expect(loading.pickerSpy.mock.calls[0][0].notionAvailable).toBe(false);
+  });
+});
+
+describe("<Completion /> and the New meeting? wiring", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("hands useMeetingAutoRecord the gap, the targets snapshot and the merge", async () => {
+    const { autoRecord } = await renderCompletion({ notion: true, odoo: "complete" });
+    const opts = autoRecord.mock.calls.at(-1)![0];
+
+    expect(opts.getMeetingGap).toEqual(expect.any(Function));
+    expect(opts.getTargetsSnapshot).toEqual(expect.any(Function));
+    expect(opts.mergeIntoConversation).toEqual(expect.any(Function));
+    // Filled after useOdooTarget and useNotionPick mounted, from their refs.
+    expect(opts.getTargetsSnapshot()).toEqual({
+      targets: [{ model: "res.partner", resId: 7, name: "Ada" }],
+      notion: { picked: true, source: "hand" },
+    });
+  });
+
+  it("useOdooTarget's onTargetsRestored puts the Notion pick back", async () => {
+    const { odooTarget, restore } = await renderCompletion({ notion: true, odoo: "complete" });
+
+    odooTarget.mock.calls.at(-1)![0].onTargetsRestored!({ picked: true, source: "hand" });
+
+    expect(restore).toHaveBeenCalledWith(true, "hand");
   });
 });

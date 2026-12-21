@@ -21,6 +21,7 @@ import { openToolbar } from "@/hooks/useWindow";
 import { getToolbarOpen, subscribeToToolbarOpen } from "@/lib/overlay-capsule.store";
 import { getMinimized, setPillData } from "@/lib/overlay-minimize.store";
 import { cn } from "@/lib/utils";
+import type { TargetsSnapshot } from "@/types/completion";
 import { RecordSlot, StopButton, ToolbarToggle } from "../capsule";
 import { Screenshot } from "./Screenshot";
 import { Files } from "./Files";
@@ -39,6 +40,11 @@ export const Completion = ({
   const completion = useCompletion();
   const quickActions = useQuickActions();
 
+  // useMeetingAutoRecord mounts before useOdooTarget and useNotionPick, so it
+  // reads their state through this getter, filled once they have mounted.
+  const targetsSnapshotRef = useRef<(() => TargetsSnapshot) | null>(null);
+  const getTargetsSnapshot = useCallback(() => targetsSnapshotRef.current?.() ?? null, []);
+
   // Mounted HERE, not in the app page: it needs enableVAD and meetingAssistMode,
   // which useCompletion owns. See the hook's doc comment.
   useMeetingAutoRecord({
@@ -49,6 +55,9 @@ export const Completion = ({
     flushUnsavedMeetingTranscript: completion.flushUnsavedMeetingTranscript,
     meetingTranscript: completion.meetingTranscript,
     startNewConversation: completion.startNewConversation,
+    getMeetingGap: completion.getMeetingGap,
+    getTargetsSnapshot,
+    mergeIntoConversation: completion.mergeIntoConversation,
   });
 
   // Mounted HERE, beside useMeetingAutoRecord, because slice 2's useMeetingLog
@@ -68,6 +77,11 @@ export const Completion = ({
   const hidePicker = notionConfigured === true && odooSetup === "absent";
   const toggleNotionPick = notionPick.toggle;
   const onToggleNotion = useCallback(() => toggleNotionPick(), [toggleNotionPick]);
+  const restoreNotionPick = notionPick.restore;
+  const onTargetsRestored = useCallback(
+    (n: TargetsSnapshot["notion"]) => restoreNotionPick(n.picked, n.source),
+    [restoreNotionPick]
+  );
   const odoo = useOdooTarget({
     // Meeting mode is always on now, so the app-start sync's "skip while in a
     // meeting" rule keys on an actual recording, not the constant.
@@ -83,6 +97,14 @@ export const Completion = ({
     setTargetCount: completion.setTargetCount,
     // The Notion pick is per meeting: it clears wherever the targets do.
     onTargetsCleared: notionPick.clear,
+    // ...and comes back with them when a merge restores A's.
+    onTargetsRestored,
+  });
+  useLayoutEffect(() => {
+    targetsSnapshotRef.current = () => ({
+      targets: [...odoo.targetsRef.current],
+      notion: { picked: notionPick.pickedRef.current, source: notionPick.sourceRef.current },
+    });
   });
 
   // Mounted HERE, not inside ContactPicker: a hook there would re-run on every

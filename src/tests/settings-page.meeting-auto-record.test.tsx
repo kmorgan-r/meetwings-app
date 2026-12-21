@@ -322,8 +322,11 @@ describe("<Completion /> mounts the auto-record hook", () => {
     expect(Object.keys(options).sort()).toEqual([
       "enableVAD",
       "flushUnsavedMeetingTranscript",
+      "getMeetingGap",
+      "getTargetsSnapshot",
       "meetingAssistMode",
       "meetingTranscript",
+      "mergeIntoConversation",
       "setEnableVAD",
       "startNewConversation",
       "systemAudio",
