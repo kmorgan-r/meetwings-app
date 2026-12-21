@@ -132,15 +132,17 @@ queued `meeting-ended` can slip between the split and the start.
   `endedProcess` is unknown and the decision rests on the calendar. This closes the hand-stop hole: a user who
   presses Stop on the pill right after hanging up leaves no grace running, and B must still not inherit A's
   contact.
-  On `new` or `unknown`, take the undo snapshot (5.4) synchronously, then call `startNewConversation()` before
-  the mic opens. The rollover effect then finds an empty conversation and does not append to it. It still fires
+  On `new` or `unknown`, take the Odoo/Notion part of the undo snapshot (5.4) synchronously, then call
+  `startNewConversation()` before the mic opens; it hands back the rest of the snapshot. The rollover effect then finds an empty conversation and does not append to it. It still fires
   `meetingCaptureStarted`, so calendar auto-select and the Google snapshot read run for B. That is right for a
   new meeting, and the merge in 5.4 has to override it.
 - **The calendar never holds the mic.** The gap path must not wait up to `SAME_CALL_READ_TIMEOUT_MS` for a
   calendar read before B's mic opens, or B's first seconds are lost. Read the calendar when A's recording ends
   (the read covers ±`QUERY_WINDOW_MS`, 15 min, so it covers B's start) for A's calendar source, and reuse it.
   If that read is not back, failed, or was for the other source, the decision treats the calendar as
-  unreadable. (If the processes differ the result is `new` by process anyway.)
+  unreadable. (If the processes differ the result is `new` by process anyway.) A recording closed by hand also
+  triggers the read; with no process it uses the no-process source (Outlook), so a gated (Chrome) B after a
+  hand-recorded A gets `unknown`.
 - **Only when the call will actually record.** Split in the gap only when `decideOnDetected` would open the mic
   (`start-meeting`). A detection that auto-record ignores (off, busy, mic already open) must not split anything.
   The split's own awaits (the flush inside `startNewConversation`) come between that decision and
@@ -194,23 +196,28 @@ Recording this as a new meeting.
 
 ### 5.4 "Same meeting"
 
-**The undo snapshot** is taken synchronously, before the split's first await (the flush in
-`startNewConversation`). The split's `newConversationStarted` clears the targets synchronously
-(`useOdooTarget.ts:839-861`), and the `meetingOver` check can fire during the flush and clear them too
-(`useOdooTarget.ts:865-869`), so a snapshot taken after the split finds nothing. It holds what the split clears:
+**The undo snapshot** has two parts, taken at two moments.
 
-- A's conversation id. A conversation whose lines were never saved gets its id inside the flush
-  (`ensureConversationId`); `startNewConversation` hands back the id it flushed under (a return value is fine),
-  and the snapshot takes it from there.
-- A's messages (`conversationHistoryRef`). The flush saves every one of them, so they are also A's persisted ids.
-- A's conversation transcript start (`conversationTranscriptStartRef`), so the overlay can show A's lines again.
-- A's Odoo selected targets, and A's Notion pick with its source (a person or the calendar). The split clears
-  the pick through `newConversationStarted` → `handleNewChat` → `onTargetsCleared` → `notionPick.clear`
-  (`useOdooTarget.ts`, `pages/app/components/completion/index.tsx`). `useMeetingAutoRecord` mounts before
-  `useNotionPick` and `useOdooTarget` (`completion/index.tsx:44` vs `:62`, `:71`), so it cannot read them
-  through its options. Either those hooks keep their own copy of what `handleNewChat` last cleared and hand it
-  back on the restore event, or `completion/index.tsx` fills a getter after they mount that the hook calls at
-  snapshot time. Either way the copy is A's targets as they stood before the split.
+- **Before the split's first await** (the flush in `startNewConversation`), synchronously: A's Odoo selected
+  targets, and A's Notion pick with its source (a person or the calendar). The split's `newConversationStarted`
+  clears them synchronously (`newConversationStarted` → `handleNewChat` → `onTargetsCleared` →
+  `notionPick.clear`, `useOdooTarget.ts:839-861`, `pages/app/components/completion/index.tsx`), and the
+  `meetingOver` check can fire during the flush and clear them first (`useOdooTarget.ts:865-869`), so a copy
+  taken any later finds nothing. `useMeetingAutoRecord` mounts before `useNotionPick` and `useOdooTarget`
+  (`completion/index.tsx:44` vs `:62`, `:71`), so it cannot read them through its options:
+  `completion/index.tsx` fills a getter after they mount, and the hook calls it at snapshot time. (A "last
+  cleared" copy kept inside `handleNewChat` would not do: when `meetingOver` clears first, the split's clear
+  then records an empty list.)
+- **After the flush**, where `startNewConversation` resets the refs, handed back with A's id (a return value is
+  fine): A's conversation id (a conversation whose lines were never saved gets it inside the flush, from
+  `ensureConversationId`); A's messages (`conversationHistoryRef`) and persisted ids
+  (`persistedMessageIdsRef`); A's conversation transcript start (`conversationTranscriptStartRef`), so the
+  overlay can show A's lines again. Taken here, not before the flush: the flush reads the live ref when it runs
+  (`useCompletion.ts:437`), so a late line or a Meeting Assist pair that lands during it is saved under A, and a
+  copy taken earlier would miss it. A later full rewrite of A would then delete that row.
+- B's identity: a **conversation generation** that `startNewConversation`, `loadConversation` and the merge each
+  bump, read right after the split. B has no id at the split (`startNewConversation` sets it to `null`,
+  `useCompletion.ts:1587`; the id is created at B's first write, `:448`), so "still B" cannot be checked by id.
 
 Hold it in the store or hook until the card resolves.
 
@@ -231,12 +238,16 @@ chain orders capture commands only and does not stop any of this. So:
   and the current conversation is no longer the one it captured (it was merged away), it appends only its
   user/assistant pair to the current conversation through the append path, or rebuilds its list from the live
   ref. It never does a full rewrite with the stale list (that would delete A's lines), never re-creates B, and
-  never switches the current conversation back to B.
+  never switches the current conversation back to B. The same goes for what that code writes after the save
+  (`useCompletion.ts:1829`, `:1832`, `:1843`; the quick action at `:1394`, `:1406`): in the stale branch it does
+  not set `conversationHistoryRef`, `persistedMessageIdsRef`, `state.conversationHistory` or
+  `setActiveConversationId` from its captured list; it appends its pair to the live ref and ids instead.
 
 On "Same meeting", as one job on that queue:
 
-1. Check the snapshot is still current: the current conversation is still B, B is still the active
-   auto-recording, and A still exists. Otherwise dismiss and do nothing.
+1. Check the snapshot is still current: the conversation generation is still the one read after the split
+   (still B), B is still the active auto-recording, and A still exists. Otherwise dismiss the card silently and
+   do nothing.
 2. Switch to A in one synchronous block. First drop B's Google snapshot read still in flight: it writes to
    whichever conversation is current when it lands, and the write is an upsert, so B's event would overwrite
    A's snapshot (`useCompletion.ts:1553-1556`, `calendar-snapshot.action.ts:12-14`). Dispatching
@@ -247,7 +258,11 @@ On "Same meeting", as one job on that queue:
    - `conversationHistoryRef` and `state.conversationHistory`: A's messages from the snapshot plus the live
      history (B's lines, including any that arrived during the job), in the history's own order;
    - `persistedMessageIdsRef`: A's ids plus B's persisted ids;
-   - the autosave watermark, and the meta cache (`conversationMetaCacheRef`) for A;
+   - the meta cache (`conversationMetaCacheRef`) for A. The autosave watermark stays B's: step 4 moves it
+     forward only when its append succeeds. (`loadConversation` sets it to the transcript length,
+     `useCompletion.ts:1548`; copied here, that would mark B's unsaved lines as saved, and the stop flush and
+     the end-of-meeting check would skip them, `:598-613`);
+   - the conversation generation (bumped);
    - `conversationTranscriptStartRef` and its state, to A's start, so the overlay shows A's and B's lines;
    - `setActiveConversationId(A)`, so the knowledge backfill does not summarize and freeze A while it grows;
    - `syncMeetingKey()`.
@@ -256,13 +271,18 @@ On "Same meeting", as one job on that queue:
    bus it already uses for `newConversationStarted`. The restore:
    - bumps `selectionToken` and runs after `clearingRef` (the split's detached `clearTargets`,
      `useOdooTarget.ts:293-299`, `:847-861`), so that clear cannot wipe it;
-   - writes the targets back to `odoo_selected_targets`;
+   - replaces the whole selection: clears it, then writes A's targets to `odoo_selected_targets`. A contact B
+     already got in its first seconds (auto-picked or picked by hand) is removed this way, not by a
+     `conversation_id` lookup: that table is keyed by (instance, model, res_id), and both writers store `null`
+     in its `conversation_id` (`odoo-multi-target.sql:11-18`, `useOdooTarget.ts:549`, `:1159`);
    - supersedes B's calendar auto-select still in flight, including its retry once contacts load
      (`useCalendarAutoSelect` bumps its generation on `newConversationStarted`; it must do so on the restore
      event too), so B's contact or Notion pick cannot land after it.
-4. Save B's lines not yet saved into A (a direct append, as above).
-5. Move B's saved rows to A, table by table (inventory below), and delete what has no meaning under A (B's
-   calendar snapshot, and B's `odoo_selected_targets` rows, which step 3 rewrote). No `BEGIN`/`COMMIT`: with
+4. Save B's lines not yet saved into A (a direct append, as above), and move the autosave watermark forward only
+   when that append succeeds.
+5. Move B's saved rows to A, table by table (inventory below), and delete what has no meaning under A: B's
+   calendar snapshot, and B's `meeting_summaries` row if it has one (`conversation_id` is UNIQUE there,
+   `meeting-context.sql:8`, and A already has a row from the split, so a move would fail). No `BEGIN`/`COMMIT`: with
    plugin-sql they can land on different pool connections and leave every later write `SQLITE_BUSY` until
    restart (`meeting-log.action.ts:24-40`). Each move is one idempotent statement
    (`UPDATE … SET conversation_id = A WHERE conversation_id = B`), so repeating it is safe.
@@ -272,8 +292,9 @@ On "Same meeting", as one job on that queue:
 7. Dismiss the card.
 
 **On failure:**
-- Before the switch (step 1, or step 2 before its first value is set): B stays new. Show a toast ("Couldn't
-  merge into the previous meeting") and dismiss the card.
+- Before the switch (a read in step 1 throws, or step 2 fails before its first value is set): B stays new.
+  Show a toast ("Couldn't merge into the previous meeting") and dismiss the card. A check in step 1 that simply
+  comes out negative shows no toast.
 - From step 2 on: the merge stands. The app is on A and the contact is restored. A line that step 4 failed to
   save is still in memory and not in the persisted ids, so the next autosave appends it to A. A failed move in
   step 5 leaves the rest of B's rows under B, and step 6 then does not delete B. Show a toast ("Some of this
@@ -297,8 +318,9 @@ grace gives today. The owner accepted this.
 
 **Tables keyed by `conversation_id`** (from `src-tauri/src/db/migrations/`): `messages` (`chat-history.sql`),
 `calendar_snapshots`, `api_usage`, `meeting_summaries` and the other meeting-context tables, the meeting-log
-queue, `notion_sends`, and `odoo_selected_targets` (`odoo-multi-target.sql`). The builder confirms which of
-these B can have rows in within 30 s, and moves or deletes each.
+queue and `notion_sends`. The builder confirms which of these B can have rows in within 30 s, and moves or
+deletes each. `odoo_selected_targets` (`odoo-multi-target.sql`) has a `conversation_id` column, but its writers
+leave it `null`; step 3's whole-selection restore handles it, not a move.
 
 ## 6. Decisions
 
@@ -333,7 +355,7 @@ these B can have rows in within 30 s, and moves or deletes each.
   `vadOpen` after the last one.
 - How the undo snapshot reaches the card's button (store field or a registered callback, as `stopFn` is).
 - How `startNewConversation` hands back A's id after its flush (a return value is fine).
-- Where the copy of A's targets and Notion pick lives (5.4).
+- The shape of the getter that hands the hook A's targets and Notion pick (5.4).
 - The name and shape of the new card kind and the target-restore event.
 - The DB helper for moving rows between conversations (one idempotent statement per table, 5.4).
 
@@ -374,6 +396,10 @@ The suite is Vitest under `src/tests`.
   - a transcript autosave, an AI answer and a quick action that land during the merge end up in A; B is not
     re-created, and the current conversation stays A;
   - a transcript line that arrives during the merge is kept;
+  - an AI answer in flight for B leaves the merged A+B history and ids in memory, and A stays active;
+  - a late line saved by the split's flush is kept after the merge and a later full rewrite;
+  - "Same meeting" still merges after B's first autosave has given B an id;
+  - a failed step 4 append leaves B's lines unsaved by the watermark, so B's stop flush saves them into A;
   - after the merge the overlay transcript shows A's and B's lines, and the chat input is untouched;
   - B's Google snapshot read in flight does not overwrite A's snapshot;
   - a stale snapshot (B stopped or superseded, A deleted) does nothing;
@@ -384,8 +410,9 @@ The suite is Vitest under `src/tests`.
 - DB move helper: after it runs, no table keyed by `conversation_id` has rows under B; running it twice is
   harmless.
 - `useOdooTarget`: the restore puts back a snapshot taken before a new chat cleared it; it survives the split's
-  pending clear; an auto-select that resolves after the restore does not replace it; the targets are written
-  back to the database; the Notion pick comes back with its source.
+  pending clear; an auto-select that resolves after the restore does not replace it; a contact B already got
+  before the restore is gone after it; the targets are written back to the database; the Notion pick comes back
+  with its source; a `meetingOver` clear during the split's flush still restores A's targets.
 - Existing tests that pin "in the grace with no calendar = same call" (`useMeetingAutoRecord.auto-stop`,
   `.lifecycle`, `meeting-auto-record.decisions`) keep their assertions unchanged; only the harnesses gain the
   option.
