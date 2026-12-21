@@ -23,6 +23,10 @@ import {
   showOffer,
   setOfferState,
   dismissOffer,
+  chooseNewMeeting,
+  chooseSameMeeting,
+  NEW_MEETING_CARD_MS,
+  showNewMeetingCard,
   type MeetingCardState,
 } from "@/lib/meeting-cards.store";
 import { PILL_DIMENSIONS } from "@/lib/overlay-minimize.store";
@@ -458,5 +462,151 @@ describe("auto-record offer card", () => {
     expect(getMeetingCard()).toMatchObject({ error: "x", errorKind: "audio-denied" });
     setOfferState({ busy: true, error: null });
     expect(getMeetingCard()).toMatchObject({ error: null, errorKind: null });
+  });
+});
+
+describe("new-meeting card", () => {
+  const amber = { kind: "amber", variant: "offline", episode: 1, error: null };
+
+  /** B is recording (its red card up) when the question arrives. */
+  function ask(onSame: () => void = noop): number {
+    const id = start();
+    showNewMeetingCard(id, onSame);
+    return id;
+  }
+
+  it("shows over the recording card and leaves after its TTL without merging", () => {
+    const onSame = vi.fn();
+    const id = ask(onSame);
+    expect(getMeetingCard()).toEqual({ kind: "new-meeting", recordingId: id });
+    goto(NEW_MEETING_CARD_MS - 1);
+    expect(getMeetingCard()?.kind).toBe("new-meeting");
+    goto(NEW_MEETING_CARD_MS);
+    expect(getMeetingCard()).toBeNull();
+    chooseSameMeeting();
+    expect(onSame).not.toHaveBeenCalled();
+  });
+
+  it("holding pauses it and resumes with the remainder", () => {
+    ask();
+    goto(10_000);
+    holdCard(true, 10_000);
+    goto(50_000);
+    expect(getMeetingCard()?.kind).toBe("new-meeting");
+    holdCard(false, 50_000);
+    goto(69_999);
+    expect(getMeetingCard()?.kind).toBe("new-meeting");
+    goto(70_000);
+    expect(getMeetingCard()).toBeNull();
+  });
+
+  it("Same meeting calls onSame once, even on a double click", () => {
+    const onSame = vi.fn();
+    ask(onSame);
+    chooseSameMeeting();
+    chooseSameMeeting();
+    expect(onSame).toHaveBeenCalledTimes(1);
+    expect(getMeetingCard()).toBeNull();
+  });
+
+  it("New meeting drops the merge", () => {
+    const onSame = vi.fn();
+    ask(onSame);
+    chooseNewMeeting();
+    expect(getMeetingCard()).toBeNull();
+    chooseSameMeeting();
+    expect(onSame).not.toHaveBeenCalled();
+  });
+
+  it("a stop notice replaces it and drops the merge", () => {
+    const onSame = vi.fn();
+    ask(onSame);
+    showStopNotice("call-ended");
+    chooseSameMeeting();
+    expect(getMeetingCard()?.kind).toBe("ended");
+    expect(onSame).not.toHaveBeenCalled();
+  });
+
+  it("its own recording's stop clears it", () => {
+    ask();
+    autoRecordingStopped();
+    expect(getMeetingCard()).toBeNull();
+  });
+
+  it("another recording's stop leaves it", () => {
+    const id = start();
+    showNewMeetingCard(id + 1, noop);
+    autoRecordingStopped();
+    expect(getMeetingCard()?.kind).toBe("new-meeting");
+  });
+
+  it("an amber raised while it is up waits for it to leave", () => {
+    ask();
+    showAmber({ variant: "offline", episode: 1 });
+    expect(getMeetingCard()?.kind).toBe("new-meeting");
+    chooseNewMeeting();
+    expect(getMeetingCard()).toEqual(amber);
+  });
+
+  it("an amber already showing waits behind it, and returns when its TTL ends", () => {
+    showAmber({ variant: "offline", episode: 1 });
+    showNewMeetingCard(1, noop);
+    expect(getMeetingCard()?.kind).toBe("new-meeting");
+    goto(NEW_MEETING_CARD_MS);
+    expect(getMeetingCard()).toEqual(amber);
+  });
+
+  it.each([
+    ["dismissed", () => dismissAmber(1)],
+    ["snoozed", () => snoozeAmber()],
+  ])("a waiting amber that is %s does not come back", (_, drop) => {
+    ask();
+    showAmber({ variant: "offline", episode: 1 });
+    drop();
+    expect(getMeetingCard()?.kind).toBe("new-meeting");
+    chooseNewMeeting();
+    expect(getMeetingCard()).toBeNull();
+  });
+
+  it("a surfaced amber that is then replaced does not come back again", () => {
+    ask();
+    showAmber({ variant: "offline", episode: 1 });
+    chooseNewMeeting();
+    start("Zoom");
+    goto(60_000);
+    expect(getMeetingCard()).toBeNull();
+  });
+
+  it("a newer amber supersedes a waiting one", () => {
+    ask();
+    showAmber({ variant: "offline", episode: 1 });
+    showStopNotice("call-ended");
+    showAmber({ variant: "reconnect", episode: 2 });
+    dismissAmber(2);
+    expect(getMeetingCard()).toBeNull();
+  });
+
+  it("a second question replaces the first", () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    ask(first);
+    showNewMeetingCard(99, second);
+    chooseSameMeeting();
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(first).not.toHaveBeenCalled();
+  });
+
+  it("a fresh start never restarts quietly", () => {
+    start("Google Meet", 0);
+    autoRecordingStopped({ auto: true }, 0);
+    goto(60_000);
+    autoRecordingStarted({ app: "Google Meet", gated: false, stop: noop, fresh: true }, 60_000);
+    expect(getMeetingCard()).toMatchObject({ kind: "recording", startedAt: 60_000 });
+  });
+
+  it("is 88px tall, compact or full", () => {
+    const card: MeetingCardState = { kind: "new-meeting", recordingId: 1 };
+    expect(cardHeight(card, true)).toBe(88);
+    expect(cardHeight(card, false)).toBe(88);
   });
 });
