@@ -30,6 +30,8 @@ import {
   saveConversation,
   appendMessagesToConversation,
   getConversationById,
+  conversationExists,
+  createConversation,
   generateConversationTitle,
   shouldUseMeetwingsAPI,
   MESSAGE_ID_OFFSET,
@@ -43,7 +45,10 @@ import {
   setActiveConversationId,
   clearActiveConversationId,
 } from "@/lib";
-import { lastMeetingLineAt } from "@/lib/functions/meeting-gap.function";
+import {
+  lastMeetingLineAt,
+  meetingGapEndedAt,
+} from "@/lib/functions/meeting-gap.function";
 import { ensureMeetingSummary } from "@/lib/functions/meeting-summarizer";
 import {
   applyAIConversationTitle,
@@ -65,6 +70,7 @@ import type {
   TranscriptEntry,
   SpeakerInfo,
   RespondedModel,
+  SplitSnapshot,
 } from "@/types";
 import { SpeakerIdFactory } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
@@ -311,6 +317,12 @@ export const useCompletion = () => {
   // the pending save reads conversationHistoryRef fresh when it actually runs,
   // so it picks up whatever arrived in the meantime.
   const pendingAutosaveCountRef = useRef(0);
+  // Which conversation the refs above belong to, as a count. Bumped by every
+  // switch (split, load, clear, merge), so a save that started under an older
+  // one can tell, even when the id has come back to the same conversation.
+  const conversationGenRef = useRef(0);
+  // B -> A, for each conversation merged into another. A save for B redirects there.
+  const mergedIntoRef = useRef(new Map<string, string>());
 
   // Provider wiring for the background title call, held in a ref so the save
   // callbacks below don't take the provider list as a dependency and get a new
@@ -412,6 +424,68 @@ export const useCompletion = () => {
     );
     return result;
   }, []);
+
+  // Saves one AI exchange for its turn's conversation. Decided inside the
+  // queued job, from the live refs, so a split, load or merge that lands
+  // first is seen:
+  // - merged away: the pair goes to the conversation it merged into;
+  // - left (another id is current, or the same id under a newer generation):
+  //   the captured history may be another conversation's, so only the pair is
+  //   written, under the turn's own id;
+  // - otherwise: the full save, as before.
+  const saveExchange = useCallback(
+    (
+      conversation: ChatConversation,
+      pair: [ChatMessage, ChatMessage],
+      gen: number
+    ): Promise<"saved" | "redirected" | "detached"> =>
+      queueConversationWrite(async () => {
+        const target = mergedIntoRef.current.get(conversation.id);
+        let dest: string;
+        if (target) {
+          const meta = conversationMetaCacheRef.current;
+          const title =
+            (meta?.id === target
+              ? meta.title
+              : (await getConversationById(target))?.title) || conversation.title;
+          await appendMessagesToConversation(target, title, Date.now(), pair);
+          dest = target;
+        } else if (
+          currentConversationIdRef.current !== conversation.id ||
+          conversationGenRef.current !== gen
+        ) {
+          // Not getConversationById, which returns null for a failed read too.
+          // And never saveConversation with only the pair: for an existing
+          // row it deletes every message first.
+          if (await conversationExists(conversation.id)) {
+            await appendMessagesToConversation(
+              conversation.id,
+              conversation.title,
+              Date.now(),
+              pair
+            );
+          } else {
+            await createConversation({ ...conversation, messages: pair });
+          }
+          dest = conversation.id;
+        } else {
+          await saveConversation(conversation);
+          return "saved";
+        }
+        // Here, not after the caller's await, so a merge job queued next sees
+        // the pair. Only for the live conversation: these refs are its.
+        if (currentConversationIdRef.current === dest) {
+          const have = new Set(conversationHistoryRef.current.map((m) => m.id));
+          conversationHistoryRef.current = [
+            ...conversationHistoryRef.current,
+            ...pair.filter((m) => !have.has(m.id)),
+          ];
+          for (const m of pair) persistedMessageIdsRef.current.add(m.id);
+        }
+        return target ? "redirected" : "detached";
+      }),
+    [queueConversationWrite]
+  );
 
   // Generate a readable title for a meeting transcript conversation when it is
   // first auto-saved. Falls back to a timestamped title if no user text exists.
@@ -887,6 +961,7 @@ export const useCompletion = () => {
     conversationTranscriptStartRef.current = 0;
     setConversationTranscriptStart(0);
     currentConversationIdRef.current = null;
+    conversationGenRef.current += 1;
     if (!wasMeetingCaptureActiveRef.current) meetingOpenRef.current = false;
     syncMeetingKey();
     conversationHistoryRef.current = []; // Update ref immediately
@@ -1360,6 +1435,7 @@ export const useCompletion = () => {
             timestamp: timestamp + MESSAGE_ID_OFFSET,
           };
           const currentHistory = conversationHistoryRef.current;
+          const gen = conversationGenRef.current;
           const newMessages = [...currentHistory, userMsg, assistantMsg];
           // Captured alongside newMessages, before the write below, so the
           // watermark matches what was actually persisted even if more
@@ -1390,7 +1466,14 @@ export const useCompletion = () => {
             updatedAt: timestamp,
           };
 
-          await queueConversationWrite(() => saveConversation(conversation));
+          const outcome = await saveExchange(conversation, [userMsg, assistantMsg], gen);
+          // Left mid-save (see saveCurrentConversation): newMessages is not
+          // the live conversation's list, so none of the writes below apply.
+          if (outcome !== "saved" || conversationGenRef.current !== gen) {
+            const live = conversationHistoryRef.current;
+            setState((prev) => ({ ...prev, conversationHistory: live, input: "" }));
+            return;
+          }
           // Update ref immediately
           conversationHistoryRef.current = newMessages;
           setState((prev) => ({
@@ -1434,7 +1517,7 @@ export const useCompletion = () => {
       allAiProviders,
       systemPrompt,
       submit,
-      queueConversationWrite,
+      saveExchange,
       requestAITitle,
       syncMeetingKey,
     ]
@@ -1541,6 +1624,7 @@ export const useCompletion = () => {
     setConversationTranscriptStart(meetingTranscript.length);
     const switching = currentConversationIdRef.current !== conversation.id;
     currentConversationIdRef.current = conversation.id;
+    conversationGenRef.current += 1;
     if (!wasMeetingCaptureActiveRef.current) meetingOpenRef.current = false;
     syncMeetingKey();
     conversationHistoryRef.current = conversation.messages; // Update ref immediately
@@ -1571,14 +1655,37 @@ export const useCompletion = () => {
     syncMeetingKey,
   ]);
 
-  const startNewConversation = useCallback(async () => {
+  const startNewConversation = useCallback(async (
+    opts?: { requireSaved?: boolean }
+  ): Promise<SplitSnapshot> => {
+    // Taken before the flush: a line that lands during a flush that works
+    // must not count as unsaved and fail the split.
+    const needed =
+      opts?.requireSaved && hasUnsavedMeetingTranscript()
+        ? meetingTranscriptLengthRef.current
+        : null;
     // Flush any remaining unsaved meeting transcript before starting a new
     // conversation so the previous meeting is not lost. Must be awaited — see
     // clearMeetingTranscript for why (async watermark update vs sync reset below).
     await flushUnsavedMeetingTranscript();
+    // The autosave catches its own write errors and resolves, so the watermark
+    // is the only sign the flush failed. Thrown before any reset: A stays current.
+    if (needed !== null && lastAutoSavedTranscriptCountRef.current < needed) {
+      throw new Error("Meeting transcript flush failed");
+    }
 
     // Summarize current conversation before starting new
     summarizeCurrentConversation();
+
+    // A as the flush left it, for a merge back. The generation moves to B's.
+    conversationGenRef.current += 1;
+    const snapshot: SplitSnapshot = {
+      conversationId: currentConversationIdRef.current,
+      messages: conversationHistoryRef.current,
+      persistedIds: new Set(persistedMessageIdsRef.current),
+      transcriptStart: conversationTranscriptStartRef.current,
+      generation: conversationGenRef.current,
+    };
 
     // No in-progress conversation until the first exchange is saved.
     clearActiveConversationId();
@@ -1610,12 +1717,20 @@ export const useCompletion = () => {
     // scoped to a conversation and must not survive into the next one; see
     // useOdooTarget's listener for "newConversationStarted".
     window.dispatchEvent(new CustomEvent("newConversationStarted"));
+    return snapshot;
   }, [
     summarizeCurrentConversation,
     meetingTranscript.length,
     flushUnsavedMeetingTranscript,
+    hasUnsavedMeetingTranscript,
     syncMeetingKey,
   ]);
+
+  // The last meeting line's time, while it is still within the new-conversation gap.
+  const getMeetingGap = useCallback((): { endedAt: number } | null => {
+    const endedAt = meetingGapEndedAt(conversationHistoryRef.current, Date.now());
+    return endedAt === null ? null : { endedAt };
+  }, []);
 
   // A meeting capture that opens long after this conversation's last meeting
   // line is a new meeting. Left alone it appends to the old conversation, which
@@ -1789,6 +1904,7 @@ export const useCompletion = () => {
 
       // Use ref to avoid stale closure
       const currentHistory = conversationHistoryRef.current;
+      const gen = conversationGenRef.current;
       const newMessages = [...currentHistory, userMsg, assistantMsg];
       // Captured alongside newMessages, before the awaits below, so the
       // watermark matches what was actually persisted even if more
@@ -1823,7 +1939,15 @@ export const useCompletion = () => {
       };
 
       try {
-        await queueConversationWrite(() => saveConversation(conversation));
+        const outcome = await saveExchange(conversation, [userMsg, assistantMsg], gen);
+        // Left mid-save, or the save went elsewhere: newMessages is not the
+        // live conversation's list. A split with nothing unsaved does not wait
+        // for the queue, so even a full save can find the generation moved.
+        if (outcome !== "saved" || conversationGenRef.current !== gen) {
+          const live = conversationHistoryRef.current;
+          setState((prev) => ({ ...prev, conversationHistory: live }));
+          return;
+        }
 
         // Update ref immediately
         conversationHistoryRef.current = newMessages;
@@ -1857,7 +1981,7 @@ export const useCompletion = () => {
         }));
       }
     },
-    [queueConversationWrite, requestAITitle] // Note: conversationHistory removed - using conversationHistoryRef
+    [saveExchange, requestAITitle] // Note: conversationHistory removed - using conversationHistoryRef
   );
 
   // On startup there is no in-progress conversation (state resets to null), so
@@ -2685,6 +2809,7 @@ export const useCompletion = () => {
     conversationHistory: state.conversationHistory,
     loadConversation,
     startNewConversation,
+    getMeetingGap,
     messageHistoryOpen,
     setMessageHistoryOpen,
     screenshotConfiguration,

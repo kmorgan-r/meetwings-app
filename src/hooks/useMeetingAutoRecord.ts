@@ -39,7 +39,7 @@ import {
 import { fetchCurrentMeetings } from "@/lib/calendar/fetch-current-meetings";
 import { fetchCurrentGoogleMeetings } from "@/lib/calendar/fetch-google-meetings";
 import type { CalendarEvent } from "@/types";
-import type { TranscriptEntry } from "@/types/completion";
+import type { SplitSnapshot, TranscriptEntry } from "@/types/completion";
 import {
   CALL_END_GRACE_MS,
   SAME_CALL_READ_TIMEOUT_MS,
@@ -110,7 +110,7 @@ export type MeetingAutoRecordOptions = {
    * during the grace turns out to be a NEW call. Its identity changes with every
    * transcript line, so it is mirrored into a ref, never listed in effect deps.
    */
-  startNewConversation: () => Promise<void>;
+  startNewConversation: (opts?: { requireSaved?: boolean }) => Promise<SplitSnapshot | void>;
 };
 
 /**

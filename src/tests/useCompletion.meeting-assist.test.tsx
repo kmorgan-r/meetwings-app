@@ -8,15 +8,21 @@ import { resetOverlayCapsuleForTests } from "@/lib/overlay-capsule.store";
 import { NEW_CONVERSATION_GAP_MS, STORAGE_KEYS } from "@/config/constants";
 import {
   appendMessagesToConversation,
+  conversationExists,
+  countConversationRows,
+  createConversation,
+  deleteConversation,
   fetchAIResponse,
   generateConversationId,
   generateConversationTitle,
   getConversationById,
   getResponseSettings,
+  moveConversationRows,
   saveConversation,
   setActiveConversationId,
   shouldUseMeetwingsAPI,
 } from "@/lib";
+import type { SplitSnapshot } from "@/types";
 // Leaf path, not the barrel above: @/lib is replaced wholesale by the
 // vi.mock("@/lib", ...) factory in this suite, so a barrel import here would
 // resolve to undefined and every key comparison in the listener under test
@@ -86,6 +92,11 @@ vi.mock("@/lib", () => {
     saveConversation: vi.fn(),
     appendMessagesToConversation: vi.fn(),
     getConversationById: vi.fn(),
+    moveConversationRows: vi.fn(),
+    countConversationRows: vi.fn(),
+    deleteConversation: vi.fn(),
+    conversationExists: vi.fn(),
+    createConversation: vi.fn(),
     generateConversationTitle: vi.fn((message: string) => message),
     shouldUseMeetwingsAPI: vi.fn().mockResolvedValue(false),
     MESSAGE_ID_OFFSET: 1,
@@ -185,6 +196,12 @@ describe("useCompletion meeting assist mode", () => {
     // "conversation-1" pin. mockReset() restores the factory's default
     // `vi.fn(() => "conversation-1")` implementation.
     vi.mocked(generateConversationId).mockReset();
+    vi.mocked(moveConversationRows).mockResolvedValue(undefined);
+    vi.mocked(deleteConversation).mockResolvedValue(undefined as never);
+    vi.mocked(appendMessagesToConversation).mockResolvedValue(undefined);
+    vi.mocked(countConversationRows).mockResolvedValue(0);
+    vi.mocked(conversationExists).mockResolvedValue(false);
+    vi.mocked(createConversation).mockImplementation(async (c) => c);
   });
 
   it('meeting mode is on at first render even when storage says "false"', () => {
@@ -1776,6 +1793,328 @@ describe("useCompletion meeting assist mode", () => {
       } finally {
         vi.mocked(getResponseSettings).mockReturnValue({ autoScroll: false } as never);
       }
+    });
+  });
+
+  describe("split and stale saves", () => {
+    function deferred<T = void>() {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => (resolve = r));
+      return { promise, resolve };
+    }
+    type Hook = { current: ReturnType<typeof useCompletion> };
+    const render = () => renderHook(() => useCompletion(), { wrapper: strictModeWrapper });
+    const line = (result: Hook, text: string) =>
+      act(() => {
+        result.current.addMeetingTranscript(text, undefined, "system");
+      });
+    const flush = (result: Hook) =>
+      act(async () => {
+        await result.current.flushUnsavedMeetingTranscript();
+      });
+    const split = async (result: Hook) => {
+      let snapshot!: SplitSnapshot;
+      await act(async () => {
+        snapshot = await result.current.startNewConversation();
+      });
+      return snapshot;
+    };
+    // A1 saved, A2 not: the split's flush takes the append path.
+    async function oneSavedOneNot() {
+      const hook = render();
+      line(hook.result, "A1");
+      await flush(hook.result);
+      line(hook.result, "A2");
+      return hook.result;
+    }
+    const contents = (messages: { content: string }[]) => messages.map((m) => m.content);
+
+    it("resolves to A's state and the next generation", async () => {
+      vi.mocked(generateConversationId).mockReturnValueOnce("chat-0").mockReturnValueOnce("chat-a");
+      const { result } = render();
+      line(result, "Earlier");
+      const first = await split(result);
+      expect(first.conversationId).toBe("chat-0");
+
+      line(result, "A1");
+      const snapshot = await split(result);
+      expect(snapshot.conversationId).toBe("chat-a");
+      expect(contents(snapshot.messages)).toEqual(["A1"]);
+      expect([...snapshot.persistedIds]).toEqual([snapshot.messages[0].id]);
+      expect(snapshot.transcriptStart).toBe(1);
+      expect(snapshot.generation).toBe(first.generation + 1);
+    });
+
+    it("hands back a line that lands while the flush is in flight", async () => {
+      const result = await oneSavedOneNot();
+      const append = deferred();
+      vi.mocked(appendMessagesToConversation).mockReturnValueOnce(append.promise);
+      let pending!: Promise<SplitSnapshot>;
+      await act(async () => {
+        pending = result.current.startNewConversation();
+      });
+      expect(appendMessagesToConversation).toHaveBeenCalledTimes(1);
+      line(result, "A3");
+
+      let snapshot!: SplitSnapshot;
+      await act(async () => {
+        append.resolve();
+        snapshot = await pending;
+      });
+      expect(contents(snapshot.messages)).toEqual(["A1", "A2", "A3"]);
+    });
+
+    it("with requireSaved, a failed flush rejects and leaves A current", async () => {
+      const result = await oneSavedOneNot();
+      vi.mocked(appendMessagesToConversation).mockRejectedValueOnce(new Error("SQLITE_BUSY"));
+      const events = recordCaptureEvents();
+
+      await act(async () => {
+        await expect(
+          result.current.startNewConversation({ requireSaved: true })
+        ).rejects.toThrow("Meeting transcript flush failed");
+      });
+
+      expect(result.current.currentConversationId).toBe("conversation-1");
+      expect(contents(result.current.conversationHistory)).toEqual(["A1", "A2"]);
+      expect(result.current.currentMeetingTranscript.map((e) => e.original)).toEqual(["A1", "A2"]);
+      expect(events.seen).not.toContain("newConversationStarted");
+      events.stop();
+    });
+
+    it("without requireSaved, a failed flush still splits", async () => {
+      const result = await oneSavedOneNot();
+      vi.mocked(appendMessagesToConversation).mockRejectedValueOnce(new Error("SQLITE_BUSY"));
+
+      await split(result);
+
+      expect(result.current.currentConversationId).toBeNull();
+    });
+
+    it("with requireSaved, a line that lands during a flush that works does not fail it", async () => {
+      const result = await oneSavedOneNot();
+      const append = deferred();
+      vi.mocked(appendMessagesToConversation).mockReturnValueOnce(append.promise);
+      let pending!: Promise<SplitSnapshot>;
+      await act(async () => {
+        pending = result.current.startNewConversation({ requireSaved: true });
+      });
+      expect(appendMessagesToConversation).toHaveBeenCalledTimes(1);
+      line(result, "A3");
+
+      await act(async () => {
+        append.resolve();
+        await pending;
+      });
+      expect(result.current.currentConversationId).toBeNull();
+    });
+
+    describe("getMeetingGap", () => {
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date(2026, 11, 21, 10, 0));
+      });
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it("gives the last meeting line's time inside the gap, null past it", () => {
+        const { result } = render();
+        const saidAt = Date.now();
+        line(result, "Bye");
+
+        vi.setSystemTime(saidAt + 30_000);
+        expect(result.current.getMeetingGap()).toEqual({ endedAt: saidAt });
+        vi.setSystemTime(saidAt + 61_000);
+        expect(result.current.getMeetingGap()).toBeNull();
+      });
+
+      it("is null in a chat with only typed messages", async () => {
+        const { result } = render();
+        await act(async () => {
+          await result.current.loadConversation({
+            id: "chat",
+            title: "Chat",
+            messages: [{ id: "typed", role: "user", content: "Typed", timestamp: Date.now() }],
+            createdAt: 1,
+            updatedAt: 1,
+          });
+        });
+        expect(result.current.getMeetingGap()).toBeNull();
+      });
+    });
+
+    describe("an A answer that finishes after the split", () => {
+      const pair = [
+        expect.objectContaining({ role: "user", content: "Question" }),
+        expect.objectContaining({ role: "assistant", content: "Answer" }),
+      ];
+      const savedIds = () => vi.mocked(saveConversation).mock.calls.map(([c]) => c.id);
+
+      // A has a saved meeting line. Its answer is asked, then the split lands
+      // while it streams (or, with holdRead, while its save reads A's title),
+      // then B says one line.
+      async function answerAcrossSplit({ holdRead = false } = {}) {
+        vi.mocked(generateConversationId).mockReturnValueOnce("chat-a").mockReturnValueOnce("chat-b");
+        enableProviderGate();
+        const { result } = render();
+        line(result, "A line");
+        await flush(result);
+        vi.mocked(saveConversation).mockClear();
+        vi.mocked(getConversationById).mockClear();
+
+        const stream = deferred();
+        const read = deferred<null>();
+        if (holdRead) {
+          mockStreamedResponse("Answer");
+          vi.mocked(getConversationById).mockReturnValueOnce(read.promise);
+        } else {
+          vi.mocked(fetchAIResponse).mockImplementation(async function* () {
+            await stream.promise;
+            yield "Answer";
+          } as never);
+        }
+
+        let submitted!: Promise<void>;
+        await act(async () => {
+          submitted = result.current.submit("Question");
+        });
+        if (holdRead) {
+          await waitFor(() => expect(getConversationById).toHaveBeenCalledWith("chat-a"));
+        }
+        await split(result);
+        line(result, "B line");
+        await act(async () => {
+          stream.resolve();
+          read.resolve(null);
+          await submitted;
+        });
+        return result;
+      }
+
+      function expectPairAppendedToA(result: Hook) {
+        expect(appendMessagesToConversation).toHaveBeenCalledWith(
+          "chat-a",
+          expect.any(String),
+          expect.any(Number),
+          pair
+        );
+        expect(savedIds()).not.toContain("chat-a");
+        expect(contents(result.current.conversationHistory)).toEqual(["B line"]);
+        expect(result.current.currentConversationId).toBe("chat-b");
+      }
+
+      it("appends only the pair to A when the split lands mid-stream", async () => {
+        vi.mocked(conversationExists).mockResolvedValue(true);
+        const result = await answerAcrossSplit();
+        expect(conversationExists).toHaveBeenCalledWith("chat-a");
+        expectPairAppendedToA(result);
+      });
+
+      it("appends only the pair to A when the split lands during the title read", async () => {
+        vi.mocked(conversationExists).mockResolvedValue(true);
+        const result = await answerAcrossSplit({ holdRead: true });
+        expectPairAppendedToA(result);
+      });
+
+      it("creates A with only the pair when A has no row", async () => {
+        vi.mocked(conversationExists).mockResolvedValue(false);
+        const result = await answerAcrossSplit();
+        expect(createConversation).toHaveBeenCalledTimes(1);
+        expect(createConversation).toHaveBeenCalledWith(
+          expect.objectContaining({ id: "chat-a", messages: pair })
+        );
+        expect(savedIds()).not.toContain("chat-a");
+        expect(contents(result.current.conversationHistory)).toEqual(["B line"]);
+        expect(result.current.currentConversationId).toBe("chat-b");
+      });
+
+      it("runs the save-failure path and writes nothing for A when the row check fails", async () => {
+        vi.mocked(conversationExists).mockRejectedValue(new Error("db unavailable"));
+        const result = await answerAcrossSplit();
+        expect(result.current.error).toBe("Failed to save conversation. Please try again.");
+        expect(appendMessagesToConversation).not.toHaveBeenCalledWith(
+          "chat-a",
+          expect.anything(),
+          expect.anything(),
+          expect.anything()
+        );
+        expect(createConversation).not.toHaveBeenCalled();
+        expect(savedIds()).not.toContain("chat-a");
+      });
+    });
+
+    it("an AI answer's full save in flight across a split does not bring A back", async () => {
+      enableProviderGate();
+      mockStreamedResponse("Answer");
+      const { result } = render();
+      const save = deferred<never>();
+      vi.mocked(saveConversation).mockReturnValueOnce(save.promise);
+
+      let submitted!: Promise<void>;
+      await act(async () => {
+        submitted = result.current.submit("Question");
+      });
+      await waitFor(() =>
+        expect(saveConversation).toHaveBeenCalledWith(
+          expect.objectContaining({ id: "conversation-1" })
+        )
+      );
+      await split(result);
+      vi.mocked(setActiveConversationId).mockClear();
+      await act(async () => {
+        save.resolve(undefined as never);
+        await submitted;
+      });
+
+      expect(result.current.currentConversationId).toBeNull();
+      expect(result.current.conversationHistory).toEqual([]);
+      expect(setActiveConversationId).not.toHaveBeenCalledWith("conversation-1");
+    });
+
+    it("a quick action whose save is queued across a split does not bring A back", async () => {
+      enableProviderGate();
+      mockStreamedResponse("Summary");
+      const { result } = render();
+      line(result, "A line");
+      await flush(result);
+      const save = deferred<never>();
+      vi.mocked(saveConversation).mockReturnValueOnce(save.promise);
+
+      let submitted!: Promise<void>;
+      await act(async () => {
+        submitted = result.current.submitWithMeetingContext("Summarize");
+      });
+      await waitFor(() => expect(saveConversation).toHaveBeenCalledTimes(2));
+      await split(result);
+      await act(async () => {
+        save.resolve(undefined as never);
+        await submitted;
+      });
+
+      expect(result.current.currentConversationId).toBeNull();
+      expect(result.current.conversationHistory).toEqual([]);
+    });
+
+    it("a normal answer still full-saves and marks its conversation active", async () => {
+      enableProviderGate();
+      mockStreamedResponse("Answer");
+      const { result } = render();
+      line(result, "A line");
+
+      await act(async () => {
+        await result.current.submit("Question");
+      });
+
+      expect(saveConversation).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "conversation-1" })
+      );
+      expect(
+        contents(vi.mocked(saveConversation).mock.calls.at(-1)![0].messages)
+      ).toEqual(["A line", "Question", "Answer"]);
+      expect(setActiveConversationId).toHaveBeenCalledWith("conversation-1");
+      expect(result.current.currentConversationId).toBe("conversation-1");
+      expect(conversationExists).not.toHaveBeenCalled();
     });
   });
 });

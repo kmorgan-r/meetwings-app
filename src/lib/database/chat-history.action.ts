@@ -378,7 +378,7 @@ export async function getConversationById(
  * error indistinguishable from "no such row" — fine for read-only callers that
  * just render "not found", wrong for anything that routes a write on the answer.
  */
-async function conversationExists(id: string): Promise<boolean> {
+export async function conversationExists(id: string): Promise<boolean> {
   const db = await getDatabase();
 
   const rows = await db.select<{ id: string }[]>(
