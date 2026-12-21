@@ -2510,6 +2510,73 @@ describe("useCompletion meeting assist mode", () => {
         });
       });
 
+      describe("a reset while the append is in flight", () => {
+        // A3 lands during the split's flush, so it is in undo.messages but not
+        // in persistedIds. B's autosave then covers it in the watermark, so
+        // the merge appends it while nothing counts as unsaved, and a reset
+        // mid-append resolves at once.
+        it.each([
+          [
+            "the transcript is cleared",
+            (r: Hook) =>
+              act(async () => {
+                await r.current.clearMeetingTranscript();
+              }),
+          ],
+          ["a new chat is started by hand", (r: Hook) => split(r)],
+        ])("when %s, the next conversation saves from scratch", async (_, reset) => {
+          const { result, undo } = await armMerge(async (r) => {
+            line(r, "A2");
+            const held = deferred();
+            vi.mocked(appendMessagesToConversation).mockReturnValueOnce(held.promise);
+            let splitting!: Promise<SplitSnapshot>;
+            await act(async () => {
+              splitting = r.current.startNewConversation();
+            });
+            line(r, "A3");
+            let snapshot!: SplitSnapshot;
+            await act(async () => {
+              held.resolve();
+              snapshot = await splitting;
+            });
+            return snapshot;
+          });
+          line(result, "B1");
+          await flush(result);
+          expect(saveConversation).toHaveBeenCalledWith(expect.objectContaining({ id: B_ID }));
+
+          const append = deferred();
+          vi.mocked(appendMessagesToConversation).mockReturnValueOnce(append.promise);
+          let pending!: Promise<void>;
+          await act(async () => {
+            pending = result.current.mergeIntoConversation(undo);
+          });
+          expect(appendMessagesToConversation).toHaveBeenLastCalledWith(
+            A_ID,
+            A_TITLE,
+            expect.any(Number),
+            linesOf("A3")
+          );
+          await reset(result);
+          await act(async () => {
+            append.resolve();
+            await pending;
+          });
+
+          line(result, "C1");
+          await flush(result);
+          expect(saveConversation).toHaveBeenCalledWith(
+            expect.objectContaining({ id: "conversation-1", messages: linesOf("C1") })
+          );
+          expect(appendMessagesToConversation).not.toHaveBeenCalledWith(
+            "conversation-1",
+            expect.anything(),
+            expect.anything(),
+            expect.anything()
+          );
+        });
+      });
+
       describe("B's state at merge time", () => {
         it("still merges once B's first autosave gave it a row", async () => {
           const { result, undo } = await armMerge();

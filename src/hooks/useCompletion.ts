@@ -1798,6 +1798,7 @@ export const useCompletion = () => {
           // The autosave watermark stays B's: the append below moves it, only
           // when it lands, so B's unsaved lines stay unsaved until then.
           conversationGenRef.current += 1;
+          const gen = conversationGenRef.current;
           conversationTranscriptStartRef.current = undo.transcriptStart;
           setConversationTranscriptStart(undo.transcriptStart);
           setActiveConversationId(aId);
@@ -1824,8 +1825,11 @@ export const useCompletion = () => {
           const transcriptLength = meetingTranscriptLengthRef.current;
           try {
             await appendMessagesToConversation(aId, a.title, Date.now(), unsaved);
-            for (const m of unsaved) persistedMessageIdsRef.current.add(m.id);
-            lastAutoSavedTranscriptCountRef.current = transcriptLength;
+            // A clear or new chat meanwhile reset these refs for another conversation.
+            if (conversationGenRef.current === gen) {
+              for (const m of unsaved) persistedMessageIdsRef.current.add(m.id);
+              lastAutoSavedTranscriptCountRef.current = transcriptLength;
+            }
           } catch (e) {
             // Still unsaved and in memory: the next autosave appends them to A.
             console.error("Same-meeting merge: saving B's lines failed:", e);
