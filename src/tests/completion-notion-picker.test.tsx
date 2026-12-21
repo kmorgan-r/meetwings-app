@@ -12,6 +12,8 @@ async function renderCompletion(setup: { notion: boolean | null; odoo: string | 
   const toggle = vi.fn();
   const restore = vi.fn();
   const autoRecord = vi.fn();
+  const getMeetingGap = vi.fn();
+  const mergeIntoConversation = vi.fn();
   const targetsRef = { current: [{ model: "res.partner", resId: 7, name: "Ada" }] };
   const odooTarget = vi.fn((_opts: { onTargetsRestored?: (n: unknown) => void }) => ({
     targetsRef,
@@ -40,8 +42,8 @@ async function renderCompletion(setup: { notion: boolean | null; odoo: string | 
       setTargetCount: vi.fn(),
       setCalendarBlockPresent: vi.fn(),
       startNewConversation: vi.fn(),
-      getMeetingGap: vi.fn(),
-      mergeIntoConversation: vi.fn(),
+      getMeetingGap,
+      mergeIntoConversation,
     }),
     useQuickActions: () => ({}),
     usePillRecordAction: vi.fn(),
@@ -96,7 +98,7 @@ async function renderCompletion(setup: { notion: boolean | null; odoo: string | 
 
   const { Completion } = await import("@/pages/app/components/completion");
   render(<Completion isHidden={false} systemAudio={{ capturing: false } as any} />);
-  return { pickerSpy, toggle, restore, autoRecord, odooTarget };
+  return { pickerSpy, toggle, restore, autoRecord, odooTarget, getMeetingGap, mergeIntoConversation };
 }
 
 describe("<Completion /> and the Notion picker row", () => {
@@ -140,12 +142,15 @@ describe("<Completion /> and the New meeting? wiring", () => {
   beforeEach(() => vi.clearAllMocks());
 
   it("hands useMeetingAutoRecord the gap, the targets snapshot and the merge", async () => {
-    const { autoRecord } = await renderCompletion({ notion: true, odoo: "complete" });
+    const { autoRecord, getMeetingGap, mergeIntoConversation } = await renderCompletion({
+      notion: true,
+      odoo: "complete",
+    });
     const opts = autoRecord.mock.calls.at(-1)![0];
 
-    expect(opts.getMeetingGap).toEqual(expect.any(Function));
+    expect(opts.getMeetingGap).toBe(getMeetingGap);
     expect(opts.getTargetsSnapshot).toEqual(expect.any(Function));
-    expect(opts.mergeIntoConversation).toEqual(expect.any(Function));
+    expect(opts.mergeIntoConversation).toBe(mergeIntoConversation);
     // Filled after useOdooTarget and useNotionPick mounted, from their refs.
     expect(opts.getTargetsSnapshot()).toEqual({
       targets: [{ model: "res.partner", resId: 7, name: "Ada" }],

@@ -282,6 +282,8 @@ describe("decideSameCall", () => {
     expect(decideSameCall({ events: [evCovering(t, t + MIN)], endedAt: t, now })).toBe("same"));
   it("an event at only one moment is new", () =>
     expect(decideSameCall({ events: [evCovering(t + 10_000, t + 60_000)], endedAt: t, now })).toBe("new"));
+  it("an event at endedAt only, with nothing at now, is new", () =>
+    expect(decideSameCall({ events: [evCovering(t - MIN, t + 10_000)], endedAt: t, now })).toBe("new"));
   it("different events are new", () =>
     expect(decideSameCall({ events: [evCovering(t - 1, t + 1), evCovering(t + 10_000, t + 60_000)], endedAt: t, now })).toBe("new"));
   it("an unknown process on either side falls through to the calendar", () => {

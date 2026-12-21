@@ -1864,6 +1864,7 @@ export const useCompletion = () => {
           // messages and api_usage cascade on delete, so B goes only once
           // nothing is left under it. A late api_usage write can land there
           // outside the queue.
+          // Between the count and the delete it can still land: at most one cost row lost.
           if (bId && !partial) {
             try {
               const left = await countConversationRows(bId);
