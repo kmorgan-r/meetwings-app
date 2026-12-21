@@ -399,17 +399,25 @@ the change.
   - `src/hooks/useCompletion.ts`
   - `src/hooks/useMeetingAutoRecord.ts`: widen only the `startNewConversation` option type here, so this commit
     type-checks.
+  - `src/lib/database/chat-history.action.ts`: export the existing `conversationExists` (`:381`).
 - Test: `src/tests/useCompletion.meeting-assist.test.tsx` (new `describe("split and stale saves")`)
 
 **Interfaces:**
-- Consumes (Task 2): `meetingGapEndedAt`.
+- Consumes:
+  - Task 2: `meetingGapEndedAt`.
+  - Existing: `conversationExists` (exported here; it throws on a failed read), `createConversation`,
+    `appendMessagesToConversation`.
 - Produces, on `useCompletion`'s return:
   - `startNewConversation: (opts?: { requireSaved?: boolean }) => Promise<SplitSnapshot>`.
     - It flushes first, as today.
-    - **With `requireSaved`:** if `hasUnsavedMeetingTranscript()` is still true after the flush, it throws
+    - **With `requireSaved`:** before the flush, let
+      `needed = hasUnsavedMeetingTranscript() ? meetingTranscriptLengthRef.current : null`. After the flush, if
+      `needed !== null && lastAutoSavedTranscriptCountRef.current < needed`, it throws
       `new Error("Meeting transcript flush failed")` before the summarize and every reset, so A stays current. The
       autosave catches its own DB errors and resolves (`useCompletion.ts:537-548`), so this check is the only way a
       failed flush can reach the caller.
+    - The check compares against the length taken before the flush. Re-running `hasUnsavedMeetingTranscript()`
+      after it would also count a line that lands during a flush that worked (`:445`, `:516`), and fail the split.
     - Without `requireSaved` it behaves as today. A button's `onClick` that passes an event as `opts` reads
       `requireSaved` as `undefined`.
     - After the summarize, and before the resets, it captures A's id, `conversationHistoryRef.current`, a copy of
@@ -436,31 +444,46 @@ id `ensureConversationId` gave at request start (`useCompletion.ts:1031`). The g
   is B's by then, and full-rewrites A with it (`:1791`, `:1826`). That deletes A's lines and switches the app back
   to A.
 
-`saveExchange(conversation: ChatConversation, pair: [ChatMessage, ChatMessage]): Promise<"saved" | "redirected" | "detached">`
+Each caller also captures `gen = conversationGenRef.current` in the same synchronous block as its history snapshot
+(`currentHistory` at `:1791`, and at `:1361` for the quick action).
+
+`saveExchange(conversation: ChatConversation, pair: [ChatMessage, ChatMessage], gen: number): Promise<"saved" | "redirected" | "detached">`
 
 It runs inside `queueConversationWrite` and decides there, from the live refs:
 1. Let `target = mergedIntoRef.current.get(conversation.id)`.
    - If `target` is set, call `appendMessagesToConversation(target, title, Date.now(), pair)` and return
      `"redirected"`. The title is A's: `conversationMetaCacheRef` when its id is the target, else
      `(await getConversationById(target))?.title`.
-2. Else, if `currentConversationIdRef.current !== conversation.id`, the conversation was left. Save only the pair
-   under `conversation.id` and return `"detached"`.
-   - If `getConversationById(conversation.id)` gives a conversation, call `appendMessagesToConversation` with its
-     title.
-   - Otherwise call `saveConversation({ ...conversation, messages: pair })`.
+2. Else, if `currentConversationIdRef.current !== conversation.id` or `conversationGenRef.current !== gen`, the
+   conversation was left, or left and come back to (split, then merged back). The captured history may be another
+   conversation's. Save only the pair under `conversation.id` and return `"detached"`.
+   - Route on `await conversationExists(conversation.id)`, not on `getConversationById`, which returns `null` for a
+     failed read (`chat-history.action.ts:368-370`).
+     - `true`: call `appendMessagesToConversation(conversation.id, conversation.title, Date.now(), pair)`.
+     - `false`: call `createConversation({ ...conversation, messages: pair })`.
+   - Never pass a list holding only the pair to `saveConversation`. For an existing conversation it deletes every
+     row first (`chat-history.action.ts:430`).
+   - A throw from `conversationExists` or either write reaches the caller's existing error path.
 3. Else, call `saveConversation(conversation)` and return `"saved"`.
 
 In each append branch, a missing title falls back to `conversation.title`, which the caller already computed.
 
+**Inside the job**, right after a `"redirected"` or `"detached"` write succeeds:
+- Let `dest` be the conversation written to: `target`, or `conversation.id`.
+- If `currentConversationIdRef.current === dest`, push the pair into `conversationHistoryRef.current` (only ids not
+  already there). Add the pair's ids to `persistedMessageIdsRef`.
+- This runs in the job, not after the caller's await, so a merge job queued next sees the pair. It covers a pair
+  redirected into the live A. It also covers an A answer queued behind the merge that brought A back.
+
 After the await, each caller acts on the returned value:
-- **`"saved"`:** today's code runs unchanged.
-- **`"redirected"`:**
-  - When the current id is the target, push the pair into `conversationHistoryRef.current` (only ids not already
-    there) and set `state.conversationHistory` from the live ref.
-  - Add the pair's ids to `persistedMessageIdsRef`.
+- **`"saved"`:**
+  - If `conversationGenRef.current === gen`, today's code runs unchanged.
+  - If the generation moved while the full save was in flight, treat it as `"detached"`. A split with nothing
+    unsaved does not wait for the queue (`useCompletion.ts:612`), so it can reset mid-save.
+- **`"redirected"`** and **`"detached"`:**
+  - Set `state.conversationHistory` from the live ref.
   - Skip the captured-list writes: `conversationHistoryRef = newMessages`, `persistedMessageIdsRef = new Set(...)`,
     the watermark, `setActiveConversationId`, `currentConversationId` and `requestAITitle`.
-- **`"detached"`:** touch no live ref, no state, no active id and no watermark.
   - In the AI path, still clear `input` and attachments, as today's post-save `setState` does (`:1172`).
 
 - [ ] **Step 1: Write the failing tests.**
@@ -471,9 +494,11 @@ After the await, each caller acts on the returned value:
   - `startNewConversation({ requireSaved: true })` with a rejecting `appendMessagesToConversation` rejects. The
     current id, history and transcript start are unchanged, and `newConversationStarted` is not dispatched.
   - `startNewConversation()` without the option, and the same rejecting append, resolves as today.
+  - `startNewConversation({ requireSaved: true })` resolves when a line lands while a flush that succeeds is in
+    flight.
   - With one meeting line 30 s ago, `getMeetingGap()` gives `{ endedAt }`. At 61 s it gives `null`. In a chat with
     only typed messages it gives `null`.
-  - **Split while an A answer is streaming.**
+  - **Split while an A answer is streaming.** `conversationExists` resolves `true` for A.
     1. Hold the AI stream open.
     2. Call `startNewConversation()`.
     3. Add one B line, then finish the stream.
@@ -481,6 +506,13 @@ After the await, each caller acts on the returned value:
        `saveConversation` is not called with A's id. The live history is B's line only. `currentConversationId` is
        not A.
   - The same, with the split landing while the save's `getConversationById` read is deferred.
+  - The same, with `conversationExists` resolving `false` for A: `createConversation` is called with A's id and the
+    pair only, and `saveConversation` is not called with A's id.
+  - The same, with `conversationExists` rejecting: the save-failure path runs, and nothing is written for A.
+  - **Split while A's full save is in flight.** An AI answer on A has decided `"saved"`, and its `saveConversation`
+    is deferred. Call `startNewConversation()` with no unsaved lines, then resolve the save. Expect
+    `currentConversationId` not to be A, an empty live history, and no `setActiveConversationId(A)` call after the
+    split.
   - A quick action whose save is queued across a split behaves the same way.
   - The merged-away path needs Task 7's merge to set `mergedIntoRef`, so its tests live in Task 7. Here, pin the
     unchanged path: a normal AI answer still full-saves and sets the active id.
@@ -489,18 +521,26 @@ After the await, each caller acts on the returned value:
   Expected: the new cases FAIL.
 
 - [ ] **Step 3: Implement the changes above.**
-  - Import `deleteConversation` into `useCompletion` from `@/lib` now; Task 7 uses it.
-  - In the test file's `vi.mock("@/lib")` factory, add `moveConversationRows`, `countConversationRows` and
-    `deleteConversation` as `vi.fn()`.
-  - In `beforeEach`, give them, and `appendMessagesToConversation`, resolved defaults: `undefined`, `0`, `undefined`
-    and `undefined`. `vi.clearAllMocks` keeps a previous test's override (`:174-176`).
+  - Export `conversationExists` from `chat-history.action.ts`. Import `conversationExists` and `createConversation`
+    into `useCompletion` from `@/lib`.
+  - Do not import `deleteConversation` here. `tsconfig.json` sets `noUnusedLocals`, so an import this task does not
+    use fails `tsc` with TS6133. Task 7 imports it.
+  - In the test file's `vi.mock("@/lib")` factory, add `moveConversationRows`, `countConversationRows`,
+    `deleteConversation`, `conversationExists` and `createConversation` as `vi.fn()`.
+  - In `beforeEach`, give defaults:
+    - `moveConversationRows`, `deleteConversation` and `appendMessagesToConversation` resolve `undefined`;
+    - `countConversationRows` resolves `0`;
+    - `conversationExists` resolves `false`;
+    - `createConversation` resolves its argument.
+
+    `vi.clearAllMocks` keeps a previous test's override (`:174-176`).
 
 - [ ] **Step 4: Run the tests and see them pass.** Run the command from Step 2, then `npx tsc --noEmit`.
   Expected: PASS, with no type errors.
 
 - [ ] **Step 5: Commit.**
   ```bash
-  git add src/types/completion.ts src/hooks/useCompletion.ts src/hooks/useMeetingAutoRecord.ts src/tests/useCompletion.meeting-assist.test.tsx
+  git add src/types/completion.ts src/hooks/useCompletion.ts src/hooks/useMeetingAutoRecord.ts src/lib/database/chat-history.action.ts src/tests/useCompletion.meeting-assist.test.tsx
   git commit -m "feat: split snapshot, gap check and stale-save guard in useCompletion"
   ```
 
@@ -536,9 +576,11 @@ After the await, each caller acts on the returned value:
 2. **Switch, all synchronous.** Let `bId = currentConversationIdRef.current`, which can be `null`.
    - Dispatch `conversationLoaded`.
    - Set `currentConversationIdRef` and `state.currentConversationId` to A.
-   - Set history to `[...undo.messages, ...live]`, where `live` excludes ids already in `undo.messages`. Write it to
-     the ref and to `state.conversationHistory`.
-   - Set `persistedMessageIdsRef` to the union of `undo.persistedIds` and the live persisted ids.
+   - Set history to the union by id of `a.messages`, `undo.messages` and the live history, in that order. The first
+     occurrence of an id wins. `a.messages` holds any pair a detached A answer appended after the split (Task 6),
+     which is in neither of the other two. Write the history to the ref and to `state.conversationHistory`.
+   - Set `persistedMessageIdsRef` to the union of the ids in `a.messages`, `undo.persistedIds` and the live
+     persisted ids.
    - Set `conversationMetaCacheRef` to `{ id: A, title: a.title, createdAt: a.createdAt }`.
    - Leave `lastAutoSavedTranscriptCountRef` alone.
    - Bump `conversationGenRef`.
@@ -588,6 +630,10 @@ If a move fails, A's in-memory history still holds B's rows. That stays safe, be
     - An AI answer in flight for B, saved under B before the merge switched: afterwards the history holds A's and
       B's lines plus the pair, and `setActiveConversationId` was last called with A.
     - A late line saved by the split's flush is in `undo.messages` and survives a later full rewrite.
+    - A detached A pair, appended to A after the split, so `getConversationById(A)` returns it: after the merge the
+      history holds it, and the next AI answer's `saveConversation` for A includes it.
+    - An A answer queued behind the merge job: its pair is appended to A and pushed into the live history, and the
+      next full save of A includes it.
   - **B's state at merge time:**
     - It still merges after B's first autosave gave B an id. `moveConversationRows` is called with B.
     - B with no id (no line yet): the state switches to A, and `moveConversationRows`, `countConversationRows` and
@@ -607,14 +653,17 @@ If a move fails, A's in-memory history still holds B's rows. That stays safe, be
     - the generation has moved because `startNewConversation` was called by hand (Review Focus 3);
     - the generation has moved because `clearMeetingTranscript` ran;
     - B is not the active auto-recording;
-    - `getConversationById` is deferred, `loadConversation` switches to a third conversation, then the read
-      resolves: no switch, no append and no move.
+    - With no unsaved B lines, `getConversationById` is deferred, `loadConversation` switches to a third
+      conversation, then the read resolves: no switch, no append and no move.
+    - With unsaved B lines, `loadConversation`'s flush queues behind the merge job, so the merge completes first and
+      the load then wins. Pin this as well.
   - **Failed read:** `getConversationById` resolving `null` leaves the state unchanged and shows toast 1.
 
 - [ ] **Step 2: Run the tests and see them fail.** Run `npx vitest run src/tests/useCompletion.meeting-assist.test.tsx`.
   Expected: the new cases FAIL.
 
-- [ ] **Step 3: Implement `mergeIntoConversation`** as specified above.
+- [ ] **Step 3: Implement `mergeIntoConversation`** as specified above. Import `deleteConversation` into
+  `useCompletion` from `@/lib` here, where it is first used.
 
 - [ ] **Step 4: Run the tests and see them pass.** Run the command from Step 2. Expected: PASS, with no other case
   changed.
@@ -760,13 +809,16 @@ If a move fails, A's in-memory history still holds B's rows. That stays safe, be
        same object.
   - **Clearing.** On the window events `newConversationStarted` and `conversationLoaded`, `endedCallRef` becomes
     `null`. Register these in a mount effect gated on `isOwner`.
-- **The gap check.** `onDetected` calls `handleDetected(process, { gapCheck: true })` whenever no grace is running
-  at the point it calls `handleDetected`. That covers two cases:
-  - the no-grace path;
-  - the fall-through after a grace that was cancelled during the in-grace calendar read
-    (`useMeetingAutoRecord.ts:821`, `:852`), for example by a hand close.
+- **The gap check.** `onDetected` passes `{ gapCheck: true }` to `handleDetected` only when the in-grace branch did
+  not act and no grace is running now. Track `acted`, set to `true` inside `if (graceRef.current === g)`
+  (`useMeetingAutoRecord.ts:821`). That covers two cases:
+  - the no-grace path (`!g`);
+  - the fall-through after a grace that was cancelled during the in-grace calendar read (`graceRef.current !== g`
+    after the read), for example by a hand close.
 
-  A grace that is still running keeps today's path. Every other caller keeps `handleDetected(process)`.
+  The in-grace new-call path (`acted`) never sets `gapCheck`, even when its reset rejected (`:844-849`) and A's
+  history is still live. The Global Constraints say that path never shows the card. Every other caller keeps
+  `handleDetected(process)`.
 - **Inside the `start-meeting` branch**, after the existing `mountedRef` check, when `gapCheck` is set and
   `getMeetingGap` gives a gap:
   1. Let `ended = endedCallRef.current`.
@@ -830,6 +882,7 @@ If a move fails, A's in-memory history still holds B's rows. That stays safe, be
       `getMeetingCard`.
     - A grace cancelled during its calendar read (a hand close while the read is deferred) falls through with the
       gap check: the split runs.
+    - An in-grace new call whose `startNewConversation` rejects, with `gapEndedAt` set: no second split and no card.
     - A `decideOnDetected` that is not `start-meeting` (auto-record off, or mic already open) gives no split and no
       card.
     - A hand-opened capture in the gap (`setMicOpen(true)` with `gapEndedAt` set and no detection) gives no split
@@ -902,3 +955,5 @@ If a move fails, A's in-memory history still holds B's rows. That stays safe, be
   - `updateConversation` re-inserts with `INSERT OR REPLACE`, so a merge whose row move failed cannot break A's
     later full saves.
   - The close-edge calendar read runs only when `getMeetingGap` is wired.
+  - The stale-save guard routes a detached pair on `conversationExists`, which this plan exports, and also treats
+    a moved generation as left. The merge unions A's stored rows into its history, so a detached pair survives.
