@@ -32,6 +32,9 @@ import {
   getConversationById,
   conversationExists,
   createConversation,
+  moveConversationRows,
+  countConversationRows,
+  deleteConversation,
   generateConversationTitle,
   shouldUseMeetwingsAPI,
   MESSAGE_ID_OFFSET,
@@ -63,6 +66,7 @@ import { CONVERSATION_RENAMED_KEY } from "@/lib/chat-constants";
 // Leaf path for the same reason: the usage listener must get the real helper.
 import { isSameModel } from "@/lib/functions/active-model.function";
 import { useReportCaptureActivity } from "@/lib/updater/recording-activity.store";
+import { getActiveAutoRecording } from "@/lib/meeting-cards.store";
 // Leaf path, for the reason at :38-41: the meeting-assist suite mocks the barrel.
 import { setMeetingConversationId } from "@/lib/storage/active-conversation.storage";
 import type {
@@ -71,6 +75,7 @@ import type {
   SpeakerInfo,
   RespondedModel,
   SplitSnapshot,
+  MergeUndo,
 } from "@/types";
 import { SpeakerIdFactory } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
@@ -132,6 +137,10 @@ interface CompletionState {
   currentConversationId: string | null;
   conversationHistory: ChatMessage[];
 }
+
+// The "Same meeting" merge's toasts: before its switch to A, and after it.
+const MERGE_FAILED_TOAST = "Couldn't merge into the previous meeting";
+const MERGE_PARTIAL_TOAST = "Some of this call's lines stayed in a separate meeting";
 
 export const useCompletion = () => {
   const {
@@ -1732,6 +1741,130 @@ export const useCompletion = () => {
     return endedAt === null ? null : { endedAt };
   }, []);
 
+  // "Same meeting": files B, the conversation a split just started, back into
+  // A (spec 5.4). One job on the write queue, so every write queued after it
+  // runs against A. Calls the database directly: awaiting anything that
+  // enqueues here would wait on itself. Never rejects; failures are toasts.
+  const mergeIntoConversation = useCallback(
+    (undo: MergeUndo): Promise<void> =>
+      queueConversationWrite(async () => {
+        let switched = false;
+        try {
+          const aId = undo.conversationId;
+          if (
+            conversationGenRef.current !== undo.generation ||
+            getActiveAutoRecording()?.id !== undo.recordingId ||
+            !aId
+          ) {
+            return;
+          }
+          // null for a failed read as well as a missing row.
+          const a = await getConversationById(aId);
+          if (!a) {
+            toast.error(MERGE_FAILED_TOAST);
+            return;
+          }
+          if (conversationGenRef.current !== undo.generation) return;
+
+          // The switch, in one synchronous block. bId is null when B has no line yet.
+          const bId = currentConversationIdRef.current;
+          // Drops B's calendar snapshot read still in flight (see loadConversation).
+          window.dispatchEvent(new CustomEvent("conversationLoaded"));
+          switched = true;
+          currentConversationIdRef.current = aId;
+          // a.messages first: it holds a pair a detached A answer appended
+          // after the split, which neither of the others has.
+          const seen = new Set<string>();
+          const history = [
+            ...a.messages,
+            ...undo.messages,
+            ...conversationHistoryRef.current,
+          ].filter((m) => {
+            if (seen.has(m.id)) return false;
+            seen.add(m.id);
+            return true;
+          });
+          conversationHistoryRef.current = history;
+          persistedMessageIdsRef.current = new Set([
+            ...a.messages.map((m) => m.id),
+            ...undo.persistedIds,
+            ...persistedMessageIdsRef.current,
+          ]);
+          conversationMetaCacheRef.current = {
+            id: aId,
+            title: a.title,
+            createdAt: a.createdAt,
+          };
+          // The autosave watermark stays B's: the append below moves it, only
+          // when it lands, so B's unsaved lines stay unsaved until then.
+          conversationGenRef.current += 1;
+          conversationTranscriptStartRef.current = undo.transcriptStart;
+          setConversationTranscriptStart(undo.transcriptStart);
+          setActiveConversationId(aId);
+          syncMeetingKey();
+          if (bId) mergedIntoRef.current.set(bId, aId);
+          // Not the input: the user may be typing.
+          setState((prev) => ({
+            ...prev,
+            currentConversationId: aId,
+            conversationHistory: history,
+          }));
+
+          // Before any row moves, so a failure below still restores A's contact.
+          if (undo.targets) {
+            window.dispatchEvent(
+              new CustomEvent("conversationTargetsRestored", { detail: undo.targets })
+            );
+          }
+
+          let partial = false;
+          const unsaved = conversationHistoryRef.current.filter(
+            (m) => !persistedMessageIdsRef.current.has(m.id)
+          );
+          const transcriptLength = meetingTranscriptLengthRef.current;
+          try {
+            await appendMessagesToConversation(aId, a.title, Date.now(), unsaved);
+            for (const m of unsaved) persistedMessageIdsRef.current.add(m.id);
+            lastAutoSavedTranscriptCountRef.current = transcriptLength;
+          } catch (e) {
+            // Still unsaved and in memory: the next autosave appends them to A.
+            console.error("Same-meeting merge: saving B's lines failed:", e);
+            partial = true;
+          }
+
+          if (bId) {
+            // Independent of the append above: these are B's saved rows.
+            try {
+              await moveConversationRows(bId, aId);
+            } catch (e) {
+              console.error("Same-meeting merge: moving B's rows failed:", e);
+              partial = true;
+            }
+          }
+
+          // messages and api_usage cascade on delete, so B goes only once
+          // nothing is left under it. A late api_usage write can land there
+          // outside the queue.
+          if (bId && !partial) {
+            try {
+              const left = await countConversationRows(bId);
+              if (left === 0) await deleteConversation(bId);
+              else partial = true;
+            } catch (e) {
+              console.error("Same-meeting merge: deleting B failed:", e);
+              partial = true;
+            }
+          }
+
+          if (partial) toast.error(MERGE_PARTIAL_TOAST);
+        } catch (e) {
+          console.error("Same-meeting merge failed:", e);
+          toast.error(switched ? MERGE_PARTIAL_TOAST : MERGE_FAILED_TOAST);
+        }
+      }),
+    [queueConversationWrite, syncMeetingKey]
+  );
+
   // A meeting capture that opens long after this conversation's last meeting
   // line is a new meeting. Left alone it appends to the old conversation, which
   // then spans both meetings under the first one's title, summary and download.
@@ -2810,6 +2943,7 @@ export const useCompletion = () => {
     loadConversation,
     startNewConversation,
     getMeetingGap,
+    mergeIntoConversation,
     messageHistoryOpen,
     setMessageHistoryOpen,
     screenshotConfiguration,

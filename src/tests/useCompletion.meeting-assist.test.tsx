@@ -22,7 +22,18 @@ import {
   setActiveConversationId,
   shouldUseMeetwingsAPI,
 } from "@/lib";
-import type { SplitSnapshot } from "@/types";
+import type {
+  ChatConversation,
+  ChatMessage,
+  MergeUndo,
+  SplitSnapshot,
+  TargetsSnapshot,
+} from "@/types";
+import {
+  autoRecordingStarted,
+  autoRecordingStopped,
+  resetMeetingCardsForTests,
+} from "@/lib/meeting-cards.store";
 // Leaf path, not the barrel above: @/lib is replaced wholesale by the
 // vi.mock("@/lib", ...) factory in this suite, so a barrel import here would
 // resolve to undefined and every key comparison in the listener under test
@@ -2115,6 +2126,619 @@ describe("useCompletion meeting assist mode", () => {
       expect(setActiveConversationId).toHaveBeenCalledWith("conversation-1");
       expect(result.current.currentConversationId).toBe("conversation-1");
       expect(conversationExists).not.toHaveBeenCalled();
+    });
+
+    describe("Same meeting", () => {
+      const A_ID = "chat-a";
+      const B_ID = "chat-b";
+      const A_TITLE = "Call with Dana";
+      const TARGETS: TargetsSnapshot = {
+        targets: [],
+        notion: { picked: true, source: "hand" },
+      };
+      const MERGE_FAILED = "Couldn't merge into the previous meeting";
+      const MERGE_PARTIAL = "Some of this call's lines stayed in a separate meeting";
+      const THIRD: ChatConversation = {
+        id: "chat-c",
+        title: "Other",
+        messages: [{ id: "c1", role: "user", content: "C1", timestamp: 9 }],
+        createdAt: 9,
+        updatedAt: 9,
+      };
+      const savedIds = () => vi.mocked(saveConversation).mock.calls.map(([c]) => c.id);
+      const lastSaved = () => vi.mocked(saveConversation).mock.calls.at(-1)![0];
+      const pairOf = (asked: string, answer = "Answer") => [
+        expect.objectContaining({ role: "user", content: asked }),
+        expect.objectContaining({ role: "assistant", content: answer }),
+      ];
+      const linesOf = (...texts: string[]) =>
+        texts.map((content) => expect.objectContaining({ content }));
+
+      // A has one saved line, A1. Then: 1. a clean card store; 2. B's
+      // auto-recording starts; 3. A's read resolves A's row, and only A's;
+      // 4. a real split, by default the plain one. Each stale case below
+      // changes one thing from a merge that passes.
+      async function armMerge(doSplit: (result: Hook) => Promise<SplitSnapshot> = split) {
+        vi.mocked(generateConversationId)
+          .mockReturnValueOnce(A_ID)
+          .mockReturnValueOnce(B_ID);
+        const { result } = render();
+        line(result, "A1");
+        await flush(result);
+
+        resetMeetingCardsForTests();
+        const recordingId = autoRecordingStarted({ app: "zoom", gated: false, stop: vi.fn() });
+        // What A's rows hold in the database.
+        const stored = { messages: [] as ChatMessage[] };
+        const aRow = (): ChatConversation => ({
+          id: A_ID,
+          title: A_TITLE,
+          messages: [...stored.messages],
+          createdAt: 5,
+          updatedAt: 5,
+        });
+        vi.mocked(getConversationById).mockImplementation(async (id) =>
+          id === A_ID ? aRow() : null
+        );
+
+        const snapshot = await doSplit(result);
+        stored.messages = snapshot.messages.filter((m) => snapshot.persistedIds.has(m.id));
+        const undo: MergeUndo = { ...snapshot, targets: TARGETS, recordingId };
+        vi.clearAllMocks();
+        return { result, undo, stored, aRow };
+      }
+
+      const merge = (result: Hook, undo: MergeUndo) =>
+        act(async () => {
+          await result.current.mergeIntoConversation(undo);
+        });
+
+      // Starts the merge with its read of A held, so writes queue behind its job.
+      async function mergeWithReadHeld(result: Hook, undo: MergeUndo) {
+        const read = deferred<ChatConversation | null>();
+        vi.mocked(getConversationById).mockImplementationOnce(() => read.promise);
+        let pending!: Promise<void>;
+        await act(async () => {
+          pending = result.current.mergeIntoConversation(undo);
+        });
+        expect(getConversationById).toHaveBeenCalledWith(A_ID);
+        return { read, pending };
+      }
+
+      it("runs its steps in order", async () => {
+        const { result, undo } = await armMerge();
+        line(result, "B1");
+        const order: string[] = [];
+        let restored: unknown = null;
+        const read = vi.mocked(getConversationById).getMockImplementation()!;
+        vi.mocked(getConversationById).mockImplementation(async (id) => {
+          order.push(`read ${id}`);
+          return read(id);
+        });
+        vi.mocked(appendMessagesToConversation).mockImplementation(async (id) => {
+          order.push(`append ${id}`);
+        });
+        vi.mocked(moveConversationRows).mockImplementation(async (from, to) => {
+          order.push(`move ${from} ${to}`);
+        });
+        vi.mocked(countConversationRows).mockImplementation(async (id) => {
+          order.push(`count ${id}`);
+          return 0;
+        });
+        vi.mocked(deleteConversation).mockImplementation(async (id) => {
+          order.push(`delete ${id}`);
+          return true;
+        });
+        const onLoaded = () => order.push("conversationLoaded");
+        const onRestored = (e: Event) => {
+          order.push("conversationTargetsRestored");
+          restored = (e as CustomEvent).detail;
+        };
+        window.addEventListener("conversationLoaded", onLoaded);
+        window.addEventListener("conversationTargetsRestored", onRestored);
+
+        await merge(result, undo);
+        window.removeEventListener("conversationLoaded", onLoaded);
+        window.removeEventListener("conversationTargetsRestored", onRestored);
+
+        expect(order).toEqual([
+          `read ${A_ID}`,
+          "conversationLoaded",
+          "conversationTargetsRestored",
+          `append ${A_ID}`,
+          `move ${B_ID} ${A_ID}`,
+          `count ${B_ID}`,
+          `delete ${B_ID}`,
+        ]);
+        expect(restored).toEqual(TARGETS);
+        expect(appendMessagesToConversation).toHaveBeenCalledWith(
+          A_ID,
+          A_TITLE,
+          expect.any(Number),
+          linesOf("B1")
+        );
+        expect(result.current.currentConversationId).toBe(A_ID);
+        expect(contents(result.current.conversationHistory)).toEqual(["A1", "B1"]);
+        expect(setActiveConversationId).toHaveBeenLastCalledWith(A_ID);
+        expect(toast.error).not.toHaveBeenCalled();
+      });
+
+      describe("saves after and during the merge", () => {
+        it("files the next transcript autosave under A", async () => {
+          const { result, undo } = await armMerge();
+          line(result, "B1");
+          await merge(result, undo);
+          line(result, "B2");
+          await flush(result);
+
+          expect(appendMessagesToConversation).toHaveBeenLastCalledWith(
+            A_ID,
+            A_TITLE,
+            expect.any(Number),
+            linesOf("B2")
+          );
+          expect(saveConversation).not.toHaveBeenCalled();
+        });
+
+        it.each([
+          ["an AI answer", (r: Hook) => r.current.submit("Question"), "Question"],
+          [
+            "a quick action",
+            (r: Hook) => r.current.submitWithMeetingContext("Summarize"),
+            "Summarize",
+          ],
+        ])("%s for B queued during the merge appends its pair to A", async (_, ask, asked) => {
+          enableProviderGate();
+          mockStreamedResponse("Answer");
+          const { result, undo, aRow } = await armMerge();
+          line(result, "B1");
+          const { read, pending } = await mergeWithReadHeld(result, undo);
+          let asking!: Promise<void>;
+          await act(async () => {
+            asking = ask(result);
+          });
+          await waitFor(() => expect(getConversationById).toHaveBeenCalledWith(B_ID));
+          await act(async () => {
+            read.resolve(aRow());
+            await pending;
+            await asking;
+          });
+
+          expect(appendMessagesToConversation).toHaveBeenLastCalledWith(
+            A_ID,
+            A_TITLE,
+            expect.any(Number),
+            pairOf(asked)
+          );
+          expect(savedIds()).not.toContain(B_ID);
+          expect(createConversation).not.toHaveBeenCalled();
+          expect(result.current.currentConversationId).toBe(A_ID);
+          expect(contents(result.current.conversationHistory)).toEqual([
+            "A1",
+            "B1",
+            asked,
+            "Answer",
+          ]);
+        });
+
+        it("keeps a line that lands during the merge and saves it with the next autosave", async () => {
+          const { result, undo } = await armMerge();
+          line(result, "B1");
+          const append = deferred();
+          vi.mocked(appendMessagesToConversation).mockReturnValueOnce(append.promise);
+          let pending!: Promise<void>;
+          await act(async () => {
+            pending = result.current.mergeIntoConversation(undo);
+          });
+          expect(appendMessagesToConversation).toHaveBeenCalledTimes(1);
+          line(result, "B2");
+          await act(async () => {
+            append.resolve();
+            await pending;
+          });
+          expect(contents(result.current.conversationHistory)).toEqual(["A1", "B1", "B2"]);
+
+          await flush(result);
+          expect(appendMessagesToConversation).toHaveBeenLastCalledWith(
+            A_ID,
+            A_TITLE,
+            expect.any(Number),
+            linesOf("B2")
+          );
+        });
+
+        it("an answer saved under B just before the switch ends up in A's history", async () => {
+          enableProviderGate();
+          mockStreamedResponse("Answer");
+          const { result, undo } = await armMerge();
+          line(result, "B1");
+          const save = deferred<never>();
+          vi.mocked(saveConversation).mockReturnValueOnce(save.promise);
+          let asking!: Promise<void>;
+          await act(async () => {
+            asking = result.current.submit("Question");
+          });
+          await waitFor(() =>
+            expect(saveConversation).toHaveBeenCalledWith(expect.objectContaining({ id: B_ID }))
+          );
+          let pending!: Promise<void>;
+          await act(async () => {
+            pending = result.current.mergeIntoConversation(undo);
+          });
+          await act(async () => {
+            save.resolve(undefined as never);
+            await asking;
+            await pending;
+          });
+
+          expect(contents(result.current.conversationHistory)).toEqual([
+            "A1",
+            "B1",
+            "Question",
+            "Answer",
+          ]);
+          expect(setActiveConversationId).toHaveBeenLastCalledWith(A_ID);
+          expect(moveConversationRows).toHaveBeenCalledWith(B_ID, A_ID);
+        });
+
+        it("a late line the split's flush saved survives a later full rewrite", async () => {
+          enableProviderGate();
+          mockStreamedResponse("Answer");
+          // A2's save is held; the split's flush queues behind it, and A3
+          // lands meanwhile, so that flush reads and saves it.
+          const { result, undo } = await armMerge(async (r) => {
+            line(r, "A2");
+            const held = deferred();
+            vi.mocked(appendMessagesToConversation).mockReturnValueOnce(held.promise);
+            let earlier!: Promise<void>;
+            await act(async () => {
+              earlier = r.current.flushUnsavedMeetingTranscript();
+            });
+            let splitting!: Promise<SplitSnapshot>;
+            await act(async () => {
+              splitting = r.current.startNewConversation();
+            });
+            line(r, "A3");
+            let snapshot!: SplitSnapshot;
+            await act(async () => {
+              held.resolve();
+              await earlier;
+              snapshot = await splitting;
+            });
+            return snapshot;
+          });
+          const a3 = undo.messages.find((m) => m.content === "A3");
+          expect(a3 && undo.persistedIds.has(a3.id)).toBe(true);
+
+          await merge(result, undo);
+          await act(async () => {
+            await result.current.submit("Question");
+          });
+
+          expect(lastSaved().id).toBe(A_ID);
+          expect(contents(lastSaved().messages)).toEqual([
+            "A1",
+            "A2",
+            "A3",
+            "Question",
+            "Answer",
+          ]);
+        });
+
+        it("keeps a pair a detached A answer appended after the split", async () => {
+          enableProviderGate();
+          mockStreamedResponse("Answer");
+          const { result, undo, stored } = await armMerge();
+          stored.messages = [
+            ...stored.messages,
+            { id: "late-q", role: "user", content: "Late question", timestamp: 7 },
+            { id: "late-a", role: "assistant", content: "Late answer", timestamp: 8 },
+          ];
+          await merge(result, undo);
+          expect(contents(result.current.conversationHistory)).toEqual([
+            "A1",
+            "Late question",
+            "Late answer",
+          ]);
+
+          await act(async () => {
+            await result.current.submit("Question");
+          });
+          expect(lastSaved().id).toBe(A_ID);
+          expect(contents(lastSaved().messages)).toEqual([
+            "A1",
+            "Late question",
+            "Late answer",
+            "Question",
+            "Answer",
+          ]);
+        });
+
+        it("an A answer queued behind the merge joins A's live history", async () => {
+          enableProviderGate();
+          vi.mocked(conversationExists).mockResolvedValue(true);
+          const stream = deferred();
+          vi.mocked(fetchAIResponse).mockImplementation(async function* () {
+            await stream.promise;
+            yield "Answer";
+          } as never);
+          let asking!: Promise<void>;
+          const { result, undo, aRow } = await armMerge(async (r) => {
+            await act(async () => {
+              asking = r.current.submit("Question");
+            });
+            return split(r);
+          });
+          line(result, "B1");
+          const { read, pending } = await mergeWithReadHeld(result, undo);
+          await act(async () => {
+            stream.resolve();
+          });
+          await waitFor(() => expect(getConversationById).toHaveBeenNthCalledWith(2, A_ID));
+          await act(async () => {
+            read.resolve(aRow());
+            await pending;
+            await asking;
+          });
+
+          expect(appendMessagesToConversation).toHaveBeenLastCalledWith(
+            A_ID,
+            expect.any(String),
+            expect.any(Number),
+            pairOf("Question")
+          );
+          expect(contents(result.current.conversationHistory)).toEqual([
+            "A1",
+            "B1",
+            "Question",
+            "Answer",
+          ]);
+
+          mockStreamedResponse("Second answer");
+          await act(async () => {
+            await result.current.submit("Again");
+          });
+          expect(lastSaved().id).toBe(A_ID);
+          expect(contents(lastSaved().messages)).toEqual([
+            "A1",
+            "B1",
+            "Question",
+            "Answer",
+            "Again",
+            "Second answer",
+          ]);
+        });
+      });
+
+      describe("B's state at merge time", () => {
+        it("still merges once B's first autosave gave it a row", async () => {
+          const { result, undo } = await armMerge();
+          line(result, "B1");
+          await flush(result);
+          expect(saveConversation).toHaveBeenCalledWith(expect.objectContaining({ id: B_ID }));
+
+          await merge(result, undo);
+          expect(moveConversationRows).toHaveBeenCalledWith(B_ID, A_ID);
+          expect(deleteConversation).toHaveBeenCalledWith(B_ID);
+          expect(result.current.currentConversationId).toBe(A_ID);
+        });
+
+        it("switches to A and touches no row for a B with no line yet", async () => {
+          const { result, undo } = await armMerge();
+          await merge(result, undo);
+
+          expect(result.current.currentConversationId).toBe(A_ID);
+          expect(contents(result.current.conversationHistory)).toEqual(["A1"]);
+          expect(moveConversationRows).not.toHaveBeenCalled();
+          expect(countConversationRows).not.toHaveBeenCalled();
+          expect(deleteConversation).not.toHaveBeenCalled();
+          expect(toast.error).not.toHaveBeenCalled();
+        });
+      });
+
+      describe("a failed append or move", () => {
+        it("a failed append still moves, keeps B, and leaves B's lines to the stop flush", async () => {
+          const { result, undo } = await armMerge();
+          act(() => {
+            result.current.setEnableVAD(true);
+          });
+          line(result, "B1");
+          vi.mocked(appendMessagesToConversation).mockRejectedValueOnce(new Error("SQLITE_BUSY"));
+          await merge(result, undo);
+
+          expect(moveConversationRows).toHaveBeenCalledWith(B_ID, A_ID);
+          expect(deleteConversation).not.toHaveBeenCalled();
+          expect(toast.error).toHaveBeenCalledWith(MERGE_PARTIAL);
+
+          // The merge's own failed call has the same arguments.
+          vi.mocked(appendMessagesToConversation).mockClear();
+          act(() => {
+            result.current.setEnableVAD(false);
+          });
+          await waitFor(() =>
+            expect(appendMessagesToConversation).toHaveBeenCalledWith(
+              A_ID,
+              A_TITLE,
+              expect.any(Number),
+              linesOf("B1")
+            )
+          );
+        });
+
+        it("a failed move stays on A, and the next answer full-saves the merged history", async () => {
+          enableProviderGate();
+          mockStreamedResponse("Answer");
+          const { result, undo } = await armMerge();
+          line(result, "B1");
+          vi.mocked(moveConversationRows).mockRejectedValueOnce(new Error("SQLITE_BUSY"));
+          await merge(result, undo);
+
+          expect(result.current.currentConversationId).toBe(A_ID);
+          expect(deleteConversation).not.toHaveBeenCalled();
+          expect(toast.error).toHaveBeenCalledWith(MERGE_PARTIAL);
+
+          await act(async () => {
+            await result.current.submit("Question");
+          });
+          expect(lastSaved().id).toBe(A_ID);
+          expect(contents(lastSaved().messages)).toEqual(["A1", "B1", "Question", "Answer"]);
+          expect(result.current.error).toBeNull();
+          expect(toast.error).toHaveBeenCalledTimes(1);
+        });
+      });
+
+      describe("the delete", () => {
+        it("keeps B while a row is still under it", async () => {
+          const { result, undo } = await armMerge();
+          line(result, "B1");
+          vi.mocked(countConversationRows).mockResolvedValueOnce(1);
+          await merge(result, undo);
+
+          expect(deleteConversation).not.toHaveBeenCalled();
+          expect(toast.error).toHaveBeenCalledWith(MERGE_PARTIAL);
+        });
+
+        it.each([
+          ["the row count", () => vi.mocked(countConversationRows).mockRejectedValueOnce(new Error("busy"))],
+          ["the delete", () => vi.mocked(deleteConversation).mockRejectedValueOnce(new Error("busy"))],
+        ])("resolves with the partial toast when %s fails", async (_, fail) => {
+          const { result, undo } = await armMerge();
+          line(result, "B1");
+          fail();
+          await act(async () => {
+            await expect(result.current.mergeIntoConversation(undo)).resolves.toBeUndefined();
+          });
+
+          expect(toast.error).toHaveBeenCalledWith(MERGE_PARTIAL);
+          expect(result.current.currentConversationId).toBe(A_ID);
+        });
+      });
+
+      it("shows A's and B's lines and leaves the input alone", async () => {
+        const { result, undo } = await armMerge();
+        line(result, "B1");
+        act(() => {
+          result.current.setInput("half a thought");
+        });
+        expect(result.current.currentMeetingTranscript.map((e) => e.original)).toEqual(["B1"]);
+
+        await merge(result, undo);
+        expect(result.current.currentMeetingTranscript).toEqual(
+          result.current.meetingTranscript.slice(undo.transcriptStart)
+        );
+        expect(result.current.currentMeetingTranscript.map((e) => e.original)).toEqual([
+          "A1",
+          "B1",
+        ]);
+        expect(result.current.input).toBe("half a thought");
+      });
+
+      describe("a stale snapshot", () => {
+        const expectNoWrite = () => {
+          for (const write of [
+            appendMessagesToConversation,
+            saveConversation,
+            moveConversationRows,
+            countConversationRows,
+            deleteConversation,
+            createConversation,
+          ]) {
+            expect(write).not.toHaveBeenCalled();
+          }
+          expect(toast.error).not.toHaveBeenCalled();
+        };
+
+        it.each([
+          ["startNewConversation ran by hand", (r: Hook) => split(r)],
+          [
+            "the transcript was cleared",
+            (r: Hook) =>
+              act(async () => {
+                await r.current.clearMeetingTranscript();
+              }),
+          ],
+          ["B is no longer the active auto-recording", async () => autoRecordingStopped()],
+        ])("does nothing when %s", async (_, makeStale) => {
+          const { result, undo } = await armMerge();
+          line(result, "B1");
+          await makeStale(result);
+          const id = result.current.currentConversationId;
+          const history = result.current.conversationHistory;
+          vi.clearAllMocks();
+
+          await merge(result, undo);
+          expect(getConversationById).not.toHaveBeenCalled();
+          expectNoWrite();
+          expect(result.current.currentConversationId).toBe(id);
+          expect(result.current.conversationHistory).toBe(history);
+        });
+
+        it("a conversation loaded while A's read is pending wins, with nothing written", async () => {
+          const { result, undo, aRow } = await armMerge();
+          line(result, "B1");
+          await flush(result);
+          vi.clearAllMocks();
+          const { read, pending } = await mergeWithReadHeld(result, undo);
+          await act(async () => {
+            await result.current.loadConversation(THIRD);
+          });
+          await act(async () => {
+            read.resolve(aRow());
+            await pending;
+          });
+
+          expectNoWrite();
+          expect(result.current.currentConversationId).toBe(THIRD.id);
+          expect(contents(result.current.conversationHistory)).toEqual(["C1"]);
+        });
+
+        it("a load whose flush queues behind the merge runs after it", async () => {
+          const { result, undo, aRow } = await armMerge();
+          line(result, "B1");
+          const { read, pending } = await mergeWithReadHeld(result, undo);
+          let loading!: Promise<void>;
+          await act(async () => {
+            loading = result.current.loadConversation(THIRD);
+          });
+          expect(result.current.currentConversationId).toBe(B_ID);
+          await act(async () => {
+            read.resolve(aRow());
+            await pending;
+            await loading;
+          });
+
+          expect(appendMessagesToConversation).toHaveBeenCalledWith(
+            A_ID,
+            A_TITLE,
+            expect.any(Number),
+            linesOf("B1")
+          );
+          expect(moveConversationRows).toHaveBeenCalledWith(B_ID, A_ID);
+          expect(deleteConversation).toHaveBeenCalledWith(B_ID);
+          expect(result.current.currentConversationId).toBe(THIRD.id);
+          expect(contents(result.current.conversationHistory)).toEqual(["C1"]);
+        });
+      });
+
+      it.each([
+        ["resolves null", () => vi.mocked(getConversationById).mockResolvedValueOnce(null)],
+        [
+          "throws",
+          () => vi.mocked(getConversationById).mockRejectedValueOnce(new Error("db closed")),
+        ],
+      ])("a read of A that %s leaves B current and says so", async (_, failRead) => {
+        const { result, undo } = await armMerge();
+        line(result, "B1");
+        failRead();
+        await merge(result, undo);
+
+        expect(result.current.currentConversationId).toBe(B_ID);
+        expect(contents(result.current.conversationHistory)).toEqual(["B1"]);
+        expect(toast.error).toHaveBeenCalledTimes(1);
+        expect(toast.error).toHaveBeenCalledWith(MERGE_FAILED);
+        expect(appendMessagesToConversation).not.toHaveBeenCalled();
+        expect(moveConversationRows).not.toHaveBeenCalled();
+      });
     });
   });
 });
