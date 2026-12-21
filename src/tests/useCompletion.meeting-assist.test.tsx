@@ -908,6 +908,27 @@ describe("useCompletion meeting assist mode", () => {
       expect(result.current.currentConversationId).toBe("chat-b");
     });
 
+    it("a chat with no meeting line still splits on its last message's age", async () => {
+      enableProviderGate();
+      mockStreamedResponse("ok");
+      const events = recordCaptureEvents();
+      const { result } = renderHook(() => useCompletion(), { wrapper: strictModeWrapper });
+      const askedAt = Date.now();
+
+      await act(async () => {
+        await result.current.submit("Draft a LinkedIn post");
+      });
+
+      vi.setSystemTime(askedAt + NEW_CONVERSATION_GAP_MS + 1_000);
+      await act(async () => {
+        result.current.setEnableVAD(true);
+      });
+
+      await waitFor(() => expect(events.seen).toContain("meetingCaptureStarted"));
+      expect(events.seen.filter((e) => e === "newConversationStarted")).toHaveLength(1);
+      events.stop();
+    });
+
     it("announces the next meeting only after the rollover has started its conversation", async () => {
       const events = recordCaptureEvents();
       const result = await recordOneMeetingThenReopenAfter(NEW_CONVERSATION_GAP_MS + 60_000);

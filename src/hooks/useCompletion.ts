@@ -43,6 +43,7 @@ import {
   setActiveConversationId,
   clearActiveConversationId,
 } from "@/lib";
+import { lastMeetingLineAt } from "@/lib/functions/meeting-gap.function";
 import { ensureMeetingSummary } from "@/lib/functions/meeting-summarizer";
 import {
   applyAIConversationTitle,
@@ -1641,10 +1642,9 @@ export const useCompletion = () => {
         // apart: a question typed to the AI after the meeting is role "user" too,
         // and would hold the next meeting in this conversation. A chat with no
         // meeting in it falls back to its last message.
-        const meetingLines = history.filter((m) => m.audioSource != null);
-        const clock = meetingLines.length > 0 ? meetingLines : history;
         // Max, not the last element: the history is sorted newest-first in place.
-        const lastLineAt = Math.max(...clock.map((m) => m.timestamp));
+        const lastLineAt =
+          lastMeetingLineAt(history) ?? Math.max(...history.map((m) => m.timestamp));
         if (Date.now() - lastLineAt > NEW_CONVERSATION_GAP_MS) {
           // Awaited: its newConversationStarted clears the Odoo targets, and
           // auto-select must land after that, not be wiped by it.
