@@ -15,7 +15,9 @@ import {
   decideOnDetected,
   decideOnEnded,
   decideOnWatcherStopped,
+  decideSameCall,
   isSameCall,
+  type SameCallVerdict,
   type StartedMode,
 } from "@/lib/functions/meeting-auto-record";
 import {
@@ -28,6 +30,7 @@ import { detectionLog } from "@/lib/detection-log";
 import {
   autoRecordingStarted,
   autoRecordingStopped,
+  showNewMeetingCard,
   showStopNotice,
   type StopNoticeReason,
 } from "@/lib/meeting-cards.store";
@@ -39,7 +42,12 @@ import {
 import { fetchCurrentMeetings } from "@/lib/calendar/fetch-current-meetings";
 import { fetchCurrentGoogleMeetings } from "@/lib/calendar/fetch-google-meetings";
 import type { CalendarEvent } from "@/types";
-import type { TranscriptEntry } from "@/types/completion";
+import type {
+  MergeUndo,
+  SplitSnapshot,
+  TargetsSnapshot,
+  TranscriptEntry,
+} from "@/types/completion";
 import {
   CALL_END_GRACE_MS,
   SAME_CALL_READ_TIMEOUT_MS,
@@ -110,7 +118,13 @@ export type MeetingAutoRecordOptions = {
    * during the grace turns out to be a NEW call. Its identity changes with every
    * transcript line, so it is mirrored into a ref, never listed in effect deps.
    */
-  startNewConversation: () => Promise<void>;
+  startNewConversation: (opts?: { requireSaved?: boolean }) => Promise<SplitSnapshot | void>;
+  /** The last meeting line's time while B would be appended to it. Absent: never appended. */
+  getMeetingGap?: () => { endedAt: number } | null;
+  /** A's Odoo targets and Notion pick, read synchronously before a gap split. */
+  getTargetsSnapshot?: () => TargetsSnapshot | null;
+  /** "Same meeting" on the new-meeting card: files B back into A. */
+  mergeIntoConversation?: (undo: MergeUndo) => Promise<void>;
 };
 
 /**
@@ -122,6 +136,13 @@ type Grace = {
   endedProcess: string | undefined;
   gen: number;
   timer: ReturnType<typeof setTimeout> | null;
+};
+
+/** The call whose mic closed last, with the calendar read taken at the close. */
+type EndedCall = {
+  process?: string;
+  gated: boolean;
+  events: CalendarEvent[] | null | "pending";
 };
 
 /**
@@ -166,6 +187,9 @@ export const useMeetingAutoRecord = ({
   flushUnsavedMeetingTranscript,
   meetingTranscript,
   startNewConversation,
+  getMeetingGap,
+  getTargetsSnapshot,
+  mergeIntoConversation,
 }: MeetingAutoRecordOptions) => {
   // Two gates. The silence timer and the shared stop op need only the main
   // window (they act on this window's own mic, whatever the platform); the
@@ -207,6 +231,9 @@ export const useMeetingAutoRecord = ({
   const setEnableVADRef = useRef(setEnableVAD);
   const flushRef = useRef(flushUnsavedMeetingTranscript);
   const startNewConversationRef = useRef(startNewConversation);
+  const getMeetingGapRef = useRef(getMeetingGap);
+  const getTargetsSnapshotRef = useRef(getTargetsSnapshot);
+  const mergeIntoConversationRef = useRef(mergeIntoConversation);
   useLayoutEffect(() => {
     systemAudioRef.current = systemAudio;
     enableVADRef.current = enableVAD;
@@ -214,6 +241,9 @@ export const useMeetingAutoRecord = ({
     setEnableVADRef.current = setEnableVAD;
     flushRef.current = flushUnsavedMeetingTranscript;
     startNewConversationRef.current = startNewConversation;
+    getMeetingGapRef.current = getMeetingGap;
+    getTargetsSnapshotRef.current = getTargetsSnapshot;
+    mergeIntoConversationRef.current = mergeIntoConversation;
 
     if (startedModeRef.current !== "meeting") return;
     if (!enableVAD) {
@@ -335,7 +365,16 @@ export const useMeetingAutoRecord = ({
     return chainRef.current;
   };
 
-  const handleDetected = async (process?: string) => {
+  // The process this hook last auto-started, until that mic closes.
+  const startedProcessRef = useRef<string | undefined>(undefined);
+  // For the gap check (spec 5.2). Its own field, not lastProcessRef: B's
+  // meeting-detected overwrites that before its op runs.
+  const endedCallRef = useRef<EndedCall | null>(null);
+
+  const handleDetected = async (
+    process?: string,
+    opts?: { gapCheck?: boolean }
+  ) => {
     // The op that starts a capture owns cancelling it, because the unmount
     // cleanup cannot: provenance is written two IPC round trips after
     // startCapture(), while Rust sets is_capturing before the first of them
@@ -446,18 +485,75 @@ export const useMeetingAutoRecord = ({
       // and call the setter on a dead tree.
       if (!mountedRef.current) return;
 
+      // The gap (spec 5.2): B would be appended to A's conversation. Decided
+      // on the calendar read taken at A's close, never a fresh one: the
+      // calendar must not hold B's mic.
+      let verdict: SameCallVerdict = "same";
+      let split: SplitSnapshot | void = undefined;
+      let splitOk = false;
+      let targets: TargetsSnapshot | null = null;
+      const gap = opts?.gapCheck ? getMeetingGapRef.current?.() : null;
+      if (gap) {
+        const ended = endedCallRef.current;
+        const events =
+          ended && ended.events !== "pending" && ended.gated === isGatedProcess(process)
+            ? ended.events
+            : null;
+        verdict = decideSameCall({
+          endedProcess: ended?.process,
+          process,
+          events,
+          endedAt: gap.endedAt,
+          now: Date.now(),
+        });
+        detectionLog(`gap detect ${process} verdict=${verdict}`);
+      }
+      if (verdict !== "same") {
+        // Before the split's first await: its clear empties them.
+        targets = getTargetsSnapshotRef.current?.() ?? null;
+        try {
+          split = await startNewConversationRef.current({ requireSaved: true });
+          splitOk = true;
+        } catch (e) {
+          // A stays current and B appends to it, but not under A's contact.
+          console.error("New-call conversation reset failed:", e);
+          window.dispatchEvent(new CustomEvent("meetingOver"));
+        }
+        if (!mountedRef.current) return;
+        // Again after the split's awaits, vadOpen read last (see its read
+        // above): the user may have opened the mic or turned auto-record off.
+        const again = decideOnDetected({
+          enabled: enabledRef.current && listenersOkRef.current,
+          capturing: systemAudioRef.current.capturing,
+          globalCaptureHeld,
+          meetingMode: meetingAssistModeRef.current,
+          vadOpen: enableVADRef.current,
+          vadEnabled: systemAudioRef.current.vadConfig.enabled,
+        });
+        if (again !== "start-meeting") return;
+      }
+
       // Provenance FIRST, then the write, in one synchronous block: no commit
       // can interleave, so the next commit always observes what we just wrote.
       // Nothing is confirmed against Rust - see Decision 4. A failing guest half
       // reports itself via useMeetingAudio's onError.
       startedModeRef.current = "meeting";
+      startedProcessRef.current = process;
       // Published BEFORE the mic opens, so meetingCaptureStarted finds it.
-      autoRecordingStarted({
+      // `fresh` after a split: A's quiet window must not carry its clock to B.
+      const id = autoRecordingStarted({
         app: meetingLabel(process),
         gated: isGatedProcess(process),
         stop: () => setEnableVADRef.current(false),
+        fresh: splitOk,
       });
       setEnableVADRef.current(true);
+      const snap = split;
+      if (verdict === "unknown" && snap && mergeIntoConversationRef.current) {
+        showNewMeetingCard(id, () =>
+          void mergeIntoConversationRef.current?.({ ...snap, targets, recordingId: id })
+        );
+      }
       return;
     }
 
@@ -741,6 +837,23 @@ export const useMeetingAutoRecord = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [systemLineCount]);
 
+  // A's mic closed: keep its process and read its calendar now, so B's gap
+  // check never waits on one. Hand-recorded, it has no process (Outlook).
+  const recordEndedCall = () => {
+    const process = startedProcessRef.current;
+    startedProcessRef.current = undefined;
+    // Auto-record off: no gap split can use a read. No ended call means unknown.
+    if (!enabledRef.current || !listenersOkRef.current) {
+      endedCallRef.current = null;
+      return;
+    }
+    const ended: EndedCall = { process, gated: isGatedProcess(process), events: "pending" };
+    endedCallRef.current = ended;
+    void readCalendarEvents(process).then((events) => {
+      if (endedCallRef.current === ended) ended.events = events;
+    });
+  };
+
   // The user opening or closing the mic cancels the grace - with one
   // exception: a false->true change under "meeting" provenance is this hook's
   // own start committing, and a meeting-ended queued behind that start has
@@ -763,9 +876,14 @@ export const useMeetingAutoRecord = ({
       );
     }
     if (enableVAD && startedModeRef.current === "meeting") return;
-    if (prev) closeCapRef.current = capAtGraceEnd();
+    if (prev) {
+      closeCapRef.current = capAtGraceEnd();
+      if (isOwner && getMeetingGapRef.current) recordEndedCall();
+    }
     cancelGrace();
-  }, [enableVAD, isMain]);
+    // recordEndedCall closes over refs and module imports only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enableVAD, isMain, isOwner]);
 
   // A close cap nothing took in its commit would cap a later, unrelated row.
   // Passive effects run after every layout effect of the commit, so a trigger
@@ -805,6 +923,20 @@ export const useMeetingAutoRecord = ({
     }
   };
 
+  // A conversation change ends the relation to the call that ended.
+  useEffect(() => {
+    if (!isOwner) return;
+    const clear = () => {
+      endedCallRef.current = null;
+    };
+    window.addEventListener("newConversationStarted", clear);
+    window.addEventListener("conversationLoaded", clear);
+    return () => {
+      window.removeEventListener("newConversationStarted", clear);
+      window.removeEventListener("conversationLoaded", clear);
+    };
+  }, [isOwner]);
+
   // meeting-detected as ONE op: no queued meeting-ended can slip in between A's
   // stop and B's start. Inside a grace, a detection is usually the SAME call
   // coming back (detection flaps) - the grace is cancelled and recording
@@ -813,6 +945,7 @@ export const useMeetingAutoRecord = ({
   // Odoo contacts.
   const onDetected = async (process?: string) => {
     const g = graceRef.current;
+    let acted = false;
     if (g) {
       const events =
         g.endedProcess && process && !sameCallId(g.endedProcess, process)
@@ -821,6 +954,7 @@ export const useMeetingAutoRecord = ({
       // Identity, not truthiness: a grace cancelled or re-armed during the read
       // must not be acted on with stale data.
       if (graceRef.current === g) {
+        acted = true;
         const same = isSameCall({
           endedProcess: g.endedProcess,
           process,
@@ -849,7 +983,9 @@ export const useMeetingAutoRecord = ({
         }
       }
     }
-    return handleDetected(process);
+    // The gap check only when the grace path did not act (none was running,
+    // or it was cancelled during its read) and none runs now.
+    return handleDetected(process, { gapCheck: !acted && !graceRef.current });
   };
 
   useEffect(() => {

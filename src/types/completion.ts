@@ -1,5 +1,6 @@
 // Completion-related types
 import type { SpeakerId } from "./speaker-id";
+import type { SelectedTargets } from "@/types/odoo";
 
 /**
  * Speaker information for diarization.
@@ -73,6 +74,25 @@ export type TitleSource = "auto" | "manual" | "calendar";
 export interface ConversationListItem extends Omit<ChatConversation, "messages"> {
   messageCount: number;
   titleSource?: TitleSource;
+}
+
+/** A's state, handed back by startNewConversation after its flush (spec §5.4). */
+export interface SplitSnapshot {
+  conversationId: string | null;
+  messages: ChatMessage[];
+  persistedIds: Set<string>;
+  transcriptStart: number;
+  /** The conversation generation right after the split: B's. */
+  generation: number;
+}
+/** A's Odoo targets and Notion pick, taken synchronously before the split's first await. */
+export interface TargetsSnapshot {
+  targets: SelectedTargets;
+  notion: { picked: boolean; source: "auto" | "hand" };
+}
+export interface MergeUndo extends SplitSnapshot {
+  targets: TargetsSnapshot | null;
+  recordingId: number;
 }
 
 export interface CompletionState {

@@ -12,7 +12,8 @@ import { getMinimized } from "@/lib/overlay-minimize.store";
 import type { OverlayPillStyle } from "@/lib/storage";
 
 /**
- * Reads the card slot and reveals a hidden bar for an amber warning.
+ * Reads the card slot and reveals a hidden bar for an amber warning
+ * or a question card.
  *
  * Plain useSyncExternalStore on purpose: the store's notify() runs between
  * useMeetingAutoRecord's mode write and its enableVAD flip, which is safe only
@@ -28,7 +29,13 @@ export function useMeetingCardHost(pillStyle: OverlayPillStyle): MeetingCardStat
   // The auto-record offer reveals once when it appears (its busy/error updates
   // keep the same key).
   const revealKey =
-    card?.kind === "amber" ? `amber:${card.episode}` : card?.kind === "offer" ? "offer" : null;
+    card?.kind === "amber"
+      ? `amber:${card.episode}`
+      : card?.kind === "new-meeting"
+        ? `new-meeting:${card.recordingId}`
+        : card?.kind === "offer"
+          ? "offer"
+          : null;
 
   useEffect(() => {
     // Red and ended cards never force the window open.

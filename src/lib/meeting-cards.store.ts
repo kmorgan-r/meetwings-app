@@ -9,6 +9,7 @@ export const RESTART_QUIET_MS = 120_000;
 export const AMBER_SNOOZE_MS = 3_600_000;
 export const RECORDING_CARD_MS = 6_000;
 export const ENDED_CARD_MS = 5_000;
+export const NEW_MEETING_CARD_MS = 30_000;
 export const BAR_HEIGHT = 54;
 export const CARD_GAP = 8;
 export const PILL_CARD_WIDTH = 300;
@@ -27,6 +28,7 @@ export interface CardEvent {
 export type MeetingCardState =
   | { kind: "recording"; recordingId: number; app: string; startedAt: number; event: CardEvent | null }
   | { kind: "ended"; reason: StopNoticeReason }
+  | { kind: "new-meeting"; recordingId: number }
   | { kind: "amber"; variant: AmberKind; episode: number; error: string | null }
   // The one-time "turn on auto-record?" question at launch. `busy` while the
   // Mac permission checks run; `error` holds a failed turn-on's one-line reason
@@ -69,6 +71,10 @@ let stopFn: (() => void) | null = null;
 let seq = 0;
 let snoozedUntil = 0;
 let cardTimer: CardTimer | null = null;
+// The merge behind the new-meeting card's "Same meeting"; lives only while that card does.
+let newMeetingOnSame: (() => void) | null = null;
+// An amber held back while the new-meeting card has the slot.
+let waitingAmber: { variant: AmberKind; episode: number } | null = null;
 const lastStops = new Map<string, LastStop>();
 const listeners = new Set<() => void>();
 
@@ -94,14 +100,20 @@ function armCardTimer(ms: number, now: number): void {
   timer.handle = setTimeout(() => {
     if (cardTimer !== timer) return;
     cardTimer = null;
-    card = null;
-    notify();
+    setCard(null, null, Date.now());
   }, ms);
 }
 
 /** Replace the slot. Cancels the old card's timer; `ttl` arms a new one. */
 function setCard(next: MeetingCardState, ttl: number | null, now: number): void {
   clearCardTimer();
+  if (card?.kind === "new-meeting") newMeetingOnSame = null;
+  if (!next && waitingAmber && now >= snoozedUntil) {
+    next = { kind: "amber", ...waitingAmber, error: null };
+    ttl = null;
+  }
+  // Shown now, or superseded by a newer amber: either way it must not return later.
+  if (next?.kind === "amber") waitingAmber = null;
   card = next;
   if (next && ttl !== null) armCardTimer(ttl, now);
   notify();
@@ -128,10 +140,11 @@ function toCardEvent(ev: CalendarEvent, ownAddress: string | null): CardEvent {
 }
 
 export function autoRecordingStarted(
-  input: { app: string; gated: boolean; stop: () => void },
+  input: { app: string; gated: boolean; stop: () => void; fresh?: boolean },
   now: number = Date.now(),
 ): number {
   const id = ++seq;
+  if (input.fresh) lastStops.delete(input.app);
   const last = lastStops.get(input.app);
   const quiet = last !== undefined && now - last.at < RESTART_QUIET_MS;
   stopFn = input.stop;
@@ -168,7 +181,7 @@ export function autoRecordingStopped(
   stopFn = null;
   if (auto) lastStops.set(app, { at: now, startedAt, event });
   else lastStops.delete(app);
-  if (card?.kind === "recording" && card.recordingId === id) clearCard();
+  if ((card?.kind === "recording" || card?.kind === "new-meeting") && card.recordingId === id) clearCard();
   else notify(); // `active` changed with no card change (e.g. the card timed out)
   // A reason-specific stop notice, when wanted, comes from showStopNotice()
   // (or Task 3+'s automatic stops); a bare auto stop publishes nothing.
@@ -209,6 +222,10 @@ export function setCardEvent(
 // can refuse it, not an active auto-recording.
 export function showAmber(a: { variant: AmberKind; episode: number }, now: number = Date.now()): void {
   if (now < snoozedUntil) return;
+  if (card?.kind === "new-meeting") {
+    waitingAmber = a;
+    return;
+  }
   if (card?.kind === "amber" && card.episode === a.episode) {
     // Same episode: the React key is the episode, so AmberCard must not remount.
     if (card.variant === a.variant) return;
@@ -227,6 +244,7 @@ export function setAmberError(message: string | null): void {
 
 /** A bare call clears any amber; an episode clears only that episode's. */
 export function dismissAmber(episode?: number): void {
+  if (episode === undefined || episode === waitingAmber?.episode) waitingAmber = null;
   if (card?.kind === "amber" && (episode === undefined || episode === card.episode)) clearCard();
 }
 
@@ -262,6 +280,29 @@ export function dismissOffer(): void {
 
 export const dismissCard = clearCard;
 
+export function showNewMeetingCard(
+  recordingId: number,
+  onSame: () => void,
+  now: number = Date.now(),
+): void {
+  if (card?.kind === "amber") waitingAmber = { variant: card.variant, episode: card.episode };
+  setCard({ kind: "new-meeting", recordingId }, NEW_MEETING_CARD_MS, now);
+  // After setCard, which drops the callback of a card it replaces.
+  newMeetingOnSame = onSame;
+}
+
+export function chooseSameMeeting(): void {
+  if (card?.kind !== "new-meeting") return;
+  const onSame = newMeetingOnSame;
+  newMeetingOnSame = null;
+  clearCard();
+  onSame?.();
+}
+
+export function chooseNewMeeting(): void {
+  if (card?.kind === "new-meeting") clearCard();
+}
+
 export function holdCard(held: boolean, now: number = Date.now()): void {
   const t = cardTimer;
   if (!t || t.held === held) return;
@@ -276,8 +317,7 @@ export function holdCard(held: boolean, now: number = Date.now()): void {
   t.handle = setTimeout(() => {
     if (cardTimer !== t) return;
     cardTimer = null;
-    card = null;
-    notify();
+    setCard(null, null, Date.now());
   }, t.remaining);
 }
 
@@ -294,6 +334,9 @@ export function cardHeight(c: MeetingCardState, compact: boolean): number {
       return c.event ? 100 : 48;
     case "ended":
       return compact ? 48 : 64;
+    case "new-meeting":
+      // Padding 20 + title 20 + body 16 + buttons 24 + gaps 8; the body fits one line.
+      return 88;
     case "amber":
       // The error wraps under the body: two more 16px lines. Compact swaps the
       // headline for the error, so its height does not change.
@@ -325,6 +368,8 @@ export function resetMeetingCardsForTests(): void {
   card = null;
   active = null;
   stopFn = null;
+  newMeetingOnSame = null;
+  waitingAmber = null;
   seq = 0;
   snoozedUntil = 0;
   listeners.clear();

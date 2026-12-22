@@ -81,10 +81,12 @@ export function useCalendarAutoSelect(inputs: AutoSelectInputs): void {
     };
     window.addEventListener("newConversationStarted", bump);
     window.addEventListener("odooTargetsCleared", bump);
+    window.addEventListener("conversationTargetsRestored", bump);
     window.addEventListener("meetingOver", dropWaiting);
     return () => {
       window.removeEventListener("newConversationStarted", bump);
       window.removeEventListener("odooTargetsCleared", bump);
+      window.removeEventListener("conversationTargetsRestored", bump);
       window.removeEventListener("meetingOver", dropWaiting);
     };
   }, []);

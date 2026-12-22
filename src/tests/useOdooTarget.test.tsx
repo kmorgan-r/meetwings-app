@@ -1981,3 +1981,209 @@ describe("[odoo-targets] hook-side count log (issue #72)", () => {
     );
   });
 });
+
+describe("conversationTargetsRestored", () => {
+  const A1: SelectedTarget = { model: "res.partner", resId: 1, name: "Ada Lovelace" };
+  const A2: SelectedTarget = { model: "crm.lead", resId: 50, name: "Deal" };
+  const B: SelectedTarget = { model: "res.partner", resId: 99, name: "Bea" };
+  const snapshot = { targets: [A1, A2], notion: { picked: true, source: "hand" as const } };
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  const restore = () =>
+    window.dispatchEvent(new CustomEvent("conversationTargetsRestored", { detail: snapshot }));
+  const newChat = () => window.dispatchEvent(new CustomEvent("newConversationStarted"));
+
+  /** Lets every chained clear/add reach its end. */
+  const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+
+  async function mounted(onTargetsRestored = vi.fn()) {
+    const view = renderHook(() =>
+      useOdooTarget({
+        meetingAssistMode: false,
+        isPickerOpen: false,
+        setIsPickerOpen: vi.fn(),
+        setTargetCount: vi.fn(),
+        onTargetsRestored,
+      })
+    );
+    await settle();
+    return view;
+  }
+
+  /** A mounted hook holding A's two targets. */
+  async function withA() {
+    const view = await mounted();
+    await act(async () => {
+      await view.result.current.addTarget(A1);
+      await view.result.current.addTarget(A2);
+    });
+    action.clearTargets.mockClear();
+    action.addSelectedTarget.mockClear();
+    return view;
+  }
+
+  it("puts back a snapshot taken before newConversationStarted cleared it", async () => {
+    const { result } = await withA();
+    act(() => void newChat());
+    expect(result.current.targets).toEqual([]);
+
+    act(() => void restore());
+    await settle();
+
+    expect(result.current.targets).toEqual([A1, A2]);
+    expect(result.current.targetRef.current).toEqual({ contactId: null, leadId: 50, leadName: "Deal" });
+  });
+
+  it("survives the split's pending clear", async () => {
+    const { result } = await withA();
+    const clear = deferred<void>();
+    action.clearTargets.mockImplementationOnce(() => clear.promise);
+    act(() => void newChat());
+    await settle();
+    act(() => void restore());
+    await settle();
+    expect(action.addSelectedTarget).not.toHaveBeenCalled();
+
+    await act(async () => clear.resolve());
+    await settle();
+
+    expect(result.current.targets).toEqual([A1, A2]);
+    expect(action.addSelectedTarget).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops a contact B added before the restore", async () => {
+    const { result } = await mounted();
+    await act(async () => void (await result.current.addTarget(B)));
+    act(() => void restore());
+    await settle();
+    expect(result.current.targets).toEqual([A1, A2]);
+  });
+
+  it("clears the rows, then adds each of A's targets in order", async () => {
+    await mounted();
+    action.clearTargets.mockClear();
+    act(() => void restore());
+    await settle();
+
+    expect(action.clearTargets).toHaveBeenCalledTimes(1);
+    expect(action.addSelectedTarget.mock.calls.map((c) => (c as unknown[])[1])).toEqual([A1, A2]);
+    expect(action.clearTargets.mock.invocationCallOrder[0]).toBeLessThan(
+      action.addSelectedTarget.mock.invocationCallOrder[0]
+    );
+  });
+
+  it("ends with A's targets after a meetingOver between snapshot and restore", async () => {
+    const { result } = await withA();
+    act(() => void window.dispatchEvent(new CustomEvent("meetingOver")));
+    act(() => void restore());
+    await settle();
+    expect(result.current.targets).toEqual([A1, A2]);
+  });
+
+  it("hands the Notion part to onTargetsRestored", async () => {
+    const onTargetsRestored = vi.fn();
+    await mounted(onTargetsRestored);
+    act(() => void restore());
+    expect(onTargetsRestored).toHaveBeenCalledWith(snapshot.notion);
+  });
+
+  it("is superseded by a new conversation", async () => {
+    const { result } = await mounted();
+    const clear = deferred<void>();
+    action.clearTargets.mockImplementationOnce(() => clear.promise);
+    act(() => void restore());
+    await settle();
+    act(() => void newChat());
+    await act(async () => clear.resolve());
+    await settle();
+
+    expect(action.addSelectedTarget).not.toHaveBeenCalled();
+    expect(result.current.targets).toEqual([]);
+  });
+
+  it("toasts ODOO_INTERNAL when a target cannot be saved", async () => {
+    await mounted();
+    action.addSelectedTarget.mockResolvedValueOnce({ ok: false });
+    act(() => void restore());
+    await settle();
+    expect(JSON.stringify(toastError.mock.calls)).toContain("ODOO_INTERNAL");
+  });
+
+  it("removes B's contact whose add was in flight across the restore", async () => {
+    const { result } = await mounted();
+    const add = deferred<{ ok: boolean }>();
+    action.addSelectedTarget.mockImplementationOnce(() => add.promise);
+    let outcome!: Promise<{ ok: boolean }>;
+    await act(async () => {
+      outcome = result.current.addTarget(B);
+    });
+    expect(action.addSelectedTarget).toHaveBeenCalledTimes(1);
+    act(() => void restore());
+    await act(async () => add.resolve({ ok: true }));
+    await settle();
+
+    await expect(outcome).resolves.toEqual({ ok: false });
+    expect(result.current.targets).toEqual([A1, A2]);
+    expect(action.removeSelectedTarget).toHaveBeenCalledWith("http://h:8069|odoo", "res.partner", 99);
+  });
+
+  it("writes nothing for B's add still waiting when the restore lands", async () => {
+    const { result } = await mounted();
+    let outcome!: Promise<{ ok: boolean }>;
+    act(() => {
+      outcome = result.current.addTarget(B);
+      restore();
+    });
+    await settle();
+
+    await expect(outcome).resolves.toEqual({ ok: false });
+    expect(action.addSelectedTarget.mock.calls.map((c) => (c as unknown[])[1])).toEqual([A1, A2]);
+  });
+
+  // ContactPicker shows the single-flow panel once `target` is set, so B's
+  // lookup would sit, clickable, under A's contact.
+  it("resets B's single-flow lookup and ignores its late result", async () => {
+    const deal = { id: 77, name: "B's deal" } as OdooOpportunity;
+    const late = deferred<OdooOpportunity[]>();
+    const { result } = await mounted();
+    odoo.fetchOpportunities.mockResolvedValueOnce([deal] as never);
+    await act(async () => void (await result.current.pickerProps.onSelect(ada)));
+    expect(result.current.pickerProps.opportunities).toEqual([deal]);
+    odoo.fetchOpportunities.mockImplementationOnce(() => late.promise as never);
+    await act(async () => void result.current.pickerProps.onRetryOpportunities());
+    expect(result.current.pickerProps.isLookingUp).toBe(true);
+
+    act(() => void restore());
+
+    expect(result.current.pickerProps.opportunities).toBeNull();
+    expect(result.current.pickerProps.opportunityError).toBeNull();
+    expect(result.current.pickerProps.isLookingUp).toBe(false);
+
+    await act(async () => late.resolve([deal]));
+    await settle();
+    expect(result.current.pickerProps.opportunities).toBeNull();
+    expect(result.current.pickerProps.isLookingUp).toBe(false);
+
+    // "Look up" must not reuse B's contact: A's targets end on a lead with no
+    // contact, so there is nothing to fetch.
+    odoo.fetchOpportunities.mockClear();
+    await act(async () => void (await result.current.pickerProps.onRetryOpportunities()));
+    expect(odoo.fetchOpportunities).not.toHaveBeenCalled();
+  });
+
+  it("drops B's lookup error", async () => {
+    const { result } = await mounted();
+    odoo.fetchOpportunities.mockRejectedValueOnce(new Error("down"));
+    await act(async () => void (await result.current.pickerProps.onSelect(ada)));
+    expect(result.current.pickerProps.opportunityError).not.toBeNull();
+    act(() => void restore());
+    expect(result.current.pickerProps.opportunityError).toBeNull();
+  });
+});

@@ -206,4 +206,18 @@ describe("useNotionPick", () => {
     expect(seenPicked).toBe(true);
     expect(seenSource).toBe("auto");
   });
+
+  it("restore sets the pick and its source, and supersedes a late autoTick", () => {
+    const { result } = renderHook(() => useNotionPick());
+    const t = result.current.handTouchesRef.current;
+
+    act(() => result.current.restore(true, "auto"));
+    expect(result.current.pickedRef.current).toBe(true);
+    expect(result.current.sourceRef.current).toBe("auto");
+
+    // Restored unticked: B's late autoTick must not tick it.
+    act(() => result.current.restore(false, "hand"));
+    act(() => result.current.autoTick(t));
+    expect(result.current.picked).toBe(false);
+  });
 });

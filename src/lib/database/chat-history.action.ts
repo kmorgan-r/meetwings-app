@@ -378,7 +378,7 @@ export async function getConversationById(
  * error indistinguishable from "no such row" — fine for read-only callers that
  * just render "not found", wrong for anything that routes a write on the answer.
  */
-async function conversationExists(id: string): Promise<boolean> {
+export async function conversationExists(id: string): Promise<boolean> {
   const db = await getDatabase();
 
   const rows = await db.select<{ id: string }[]>(
@@ -387,6 +387,54 @@ async function conversationExists(id: string): Promise<boolean> {
   );
 
   return rows.length > 0;
+}
+
+// Tables whose rows follow a conversation when it is merged into another.
+const MOVED_TABLES = [
+  "messages",
+  "api_usage",
+  "meeting_log_queue",
+  "notion_sends",
+];
+
+/**
+ * Move one conversation's rows to another, then drop its per-conversation rows.
+ * No BEGIN/COMMIT (see meeting-log.action.ts): every statement is idempotent,
+ * so a failed run can simply be repeated.
+ */
+export async function moveConversationRows(
+  fromId: string,
+  toId: string
+): Promise<void> {
+  const db = await getDatabase();
+
+  for (const table of MOVED_TABLES) {
+    await db.execute(
+      `UPDATE ${table} SET conversation_id = ? WHERE conversation_id = ?`,
+      [toId, fromId]
+    );
+  }
+
+  // Unique per conversation, so the target keeps its own.
+  for (const table of ["calendar_snapshots", "meeting_summaries"]) {
+    await db.execute(`DELETE FROM ${table} WHERE conversation_id = ?`, [fromId]);
+  }
+}
+
+/** How many of a conversation's rows moveConversationRows would move. */
+export async function countConversationRows(id: string): Promise<number> {
+  const db = await getDatabase();
+  let total = 0;
+
+  for (const table of MOVED_TABLES) {
+    const rows = await db.select<{ count: number }[]>(
+      `SELECT COUNT(*) AS count FROM ${table} WHERE conversation_id = ?`,
+      [id]
+    );
+    total += rows[0]?.count ?? 0;
+  }
+
+  return total;
 }
 
 /**
@@ -454,8 +502,10 @@ export async function updateConversation(
           ? JSON.stringify(message.attachedFiles)
           : null;
 
+        // OR REPLACE: after a failed merge this history holds ids still stored
+        // under the other conversation; a full save takes those rows over.
         await db.execute(
-          "INSERT INTO messages (id, conversation_id, role, content, timestamp, attached_files, speaker, audio_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT OR REPLACE INTO messages (id, conversation_id, role, content, timestamp, attached_files, speaker, audio_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
           [
             message.id,
             conversation.id,

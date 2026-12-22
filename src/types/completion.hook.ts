@@ -6,7 +6,7 @@ import {
   ChangeEvent,
   ClipboardEvent,
 } from "react";
-import { TranscriptEntry, SpeakerInfo } from "./completion";
+import { TranscriptEntry, SpeakerInfo, SplitSnapshot } from "./completion";
 
 // Re-export TranscriptEntry and SpeakerInfo for convenience
 export type { TranscriptEntry, SpeakerInfo };
@@ -72,8 +72,10 @@ export interface UseCompletionReturn {
    * finishes before further navigation. */
   loadConversation: (conversation: any) => Promise<void>;
   /** Function to start a new conversation (clears current state). Flushes any
-   * unsaved meeting transcript first, so callers may await it. */
-  startNewConversation: () => Promise<void>;
+   * unsaved meeting transcript first, so callers may await it. Resolves to the
+   * left conversation's state; with requireSaved, rejects (changing nothing)
+   * when the flush fails. */
+  startNewConversation: (opts?: { requireSaved?: boolean }) => Promise<SplitSnapshot>;
 
   // UI state management
   /** Whether the message history modal/panel is open */

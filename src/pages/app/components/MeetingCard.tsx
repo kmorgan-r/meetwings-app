@@ -5,6 +5,8 @@ import { reconnectGoogle } from "@/lib/calendar/google-connect";
 import { GOOGLE_COPY } from "@/lib/calendar/google-errors";
 import {
   cardHeight,
+  chooseNewMeeting,
+  chooseSameMeeting,
   holdCard,
   setAmberError,
   snoozeAmber,
@@ -58,7 +60,8 @@ const SHELL =
   "transition-opacity duration-300 starting:opacity-0 " +
   "motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-3";
 
-function RecordingCard({ card, compact }: { card: Extract<Card, { kind: "recording" }>; compact: boolean }) {
+/** Hover holds the store's card timer; unmounting releases it. */
+function useHoverHold() {
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
   const setHeld = (held: boolean) => {
@@ -73,6 +76,11 @@ function RecordingCard({ card, compact }: { card: Extract<Card, { kind: "recordi
     },
     [],
   );
+  return { paused, setHeld };
+}
+
+function RecordingCard({ card, compact }: { card: Extract<Card, { kind: "recording" }>; compact: boolean }) {
+  const { paused, setHeld } = useHoverHold();
 
   const { event } = card;
   const when = event && (
@@ -292,6 +300,43 @@ function OfferCard({ card, compact }: { card: Extract<Card, { kind: "offer" }>; 
   );
 }
 
+/** Shown when a call was split into a new meeting and it may be the same one. */
+function NewMeetingCard({ card, compact }: { card: Extract<Card, { kind: "new-meeting" }>; compact: boolean }) {
+  const { setHeld } = useHoverHold();
+  const btn = "h-6 px-2.5 text-xs";
+  return (
+    <div
+      data-testid="meeting-card"
+      data-kind="new-meeting"
+      role="dialog"
+      aria-label="New meeting?"
+      // z-[60]: same as the amber card, above the z-50 response popover.
+      className={cn(SHELL, "relative z-[60] border-primary/40 bg-gradient-to-br from-primary/10 to-card")}
+      style={{ height: cardHeight(card, compact) }}
+      onMouseEnter={() => setHeld(true)}
+      onMouseLeave={() => setHeld(false)}
+    >
+      <div className="flex h-full flex-col px-3 py-2.5">
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          <span aria-hidden="true" className="h-2.5 w-2.5 shrink-0 rounded-full bg-destructive" />
+          <span className="min-w-0 truncate">New meeting?</span>
+        </div>
+        <p className="mt-0.5 truncate pl-[18px] text-xs leading-4 text-muted-foreground">
+          Recording this as a new meeting.
+        </p>
+        <div className="mt-auto flex items-center justify-end gap-2">
+          <Button type="button" size="sm" variant="outline" className={btn} onClick={() => chooseSameMeeting()}>
+            Same meeting
+          </Button>
+          <Button type="button" size="sm" className={btn} onClick={() => chooseNewMeeting()}>
+            New meeting
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function MeetingCard({ card, compact = false }: { card: Card; compact?: boolean }) {
   switch (card.kind) {
     case "recording":
@@ -302,6 +347,8 @@ export function MeetingCard({ card, compact = false }: { card: Card; compact?: b
       return <AmberCard key={`amber:${card.episode}`} card={card} compact={compact} />;
     case "offer":
       return <OfferCard key="offer" card={card} compact={compact} />;
+    case "new-meeting":
+      return <NewMeetingCard key={`new-meeting:${card.recordingId}`} card={card} compact={compact} />;
   }
 }
 

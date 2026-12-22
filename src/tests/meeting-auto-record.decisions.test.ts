@@ -140,7 +140,7 @@ describe("decideOnWatcherStopped", () => {
   });
 });
 
-import { isSameCall } from "@/lib/functions/meeting-auto-record";
+import { decideSameCall, isSameCall } from "@/lib/functions/meeting-auto-record";
 import type { CalendarEvent } from "@/types";
 
 const MIN = 60_000;
@@ -263,5 +263,31 @@ describe("isSameCall", () => {
         now,
       })
     ).toBe(false);
+  });
+});
+
+describe("decideSameCall", () => {
+  const t = T + 20 * MIN;
+  const now = t + 20_000;
+  const evCovering = (startMs: number, endMs: number) =>
+    meetingEvent({ id: `${startMs}`, startMs, endMs });
+
+  it("different apps are new", () =>
+    expect(decideSameCall({ endedProcess: "ms-teams.exe", process: "chrome.exe", events: [meetingEvent()], endedAt: t, now })).toBe("new"));
+  it("an unreadable calendar is unknown", () =>
+    expect(decideSameCall({ endedProcess: "ms-teams.exe", process: "ms-teams.exe", events: null, endedAt: t, now })).toBe("unknown"));
+  it("no event at either moment is unknown", () =>
+    expect(decideSameCall({ events: [], endedAt: t, now })).toBe("unknown"));
+  it("the same event at both moments is same", () =>
+    expect(decideSameCall({ events: [evCovering(t, t + MIN)], endedAt: t, now })).toBe("same"));
+  it("an event at only one moment is new", () =>
+    expect(decideSameCall({ events: [evCovering(t + 10_000, t + 60_000)], endedAt: t, now })).toBe("new"));
+  it("an event at endedAt only, with nothing at now, is new", () =>
+    expect(decideSameCall({ events: [evCovering(t - MIN, t + 10_000)], endedAt: t, now })).toBe("new"));
+  it("different events are new", () =>
+    expect(decideSameCall({ events: [evCovering(t - 1, t + 1), evCovering(t + 10_000, t + 60_000)], endedAt: t, now })).toBe("new"));
+  it("an unknown process on either side falls through to the calendar", () => {
+    expect(decideSameCall({ process: "chrome.exe", events: null, endedAt: t, now })).toBe("unknown");
+    expect(decideSameCall({ endedProcess: "chrome.exe", events: null, endedAt: t, now })).toBe("unknown");
   });
 });
